@@ -8,6 +8,7 @@ openpyxl==3.1.5
 xlrd==2.0.1
 pdfplumber==0.11.0
 pypdf==4.3.1
+olefile==0.47
 python-docx==1.1.0
 Pillow==10.3.0
 python-dotenv==1.0.1

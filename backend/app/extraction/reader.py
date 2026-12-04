@@ -38,15 +38,30 @@ logger = logging.getLogger(__name__)
 MAX_TEXT_CHARS = 400_000
 
 EXCEL_EXTS = {".xlsx", ".xlsm"}
+# .eml is not here: Docling reads only the e-mail body, while the light
+# reader also reads the attached contract.
 DOCLING_EXTS = {
     ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp",
-    ".docx", ".pptx", ".html", ".htm", ".eml",
+    ".docx", ".pptx", ".html", ".htm",
 }
 # Formats where the model also gets the original file: PDF/images carry
-# visual layout the text can't; DOCX is cheap. Excel is replaced by the
-# grid (OpenAI's own spreadsheet conversion loses addresses and merges);
-# formats OpenAI won't accept as files (.eml, .tif) go as text only.
-SEND_FILE_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".docx", ".pptx"}
+# visual layout the text can't; Word/PowerPoint are cheap and OpenAI reads
+# them. Excel is replaced by the grid (OpenAI's own spreadsheet conversion
+# loses addresses and merges). Everything else (text, CSV, HTML, RTF,
+# OpenDocument, e-mail) goes as text only, so a format OpenAI won't accept
+# as a file still works.
+SEND_FILE_EXTS = {
+    ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+    ".doc", ".docx", ".ppt", ".pptx",
+}
+# Light readers (formats.py): no ML models, run anywhere (also on a 512 MB
+# server). Used when Docling is missing or fails, and for formats Docling
+# doesn't handle.
+LIGHT_EXTS = {
+    ".pdf", ".docx", ".doc", ".rtf", ".odt", ".ods", ".odp", ".pptx",
+    ".txt", ".md", ".json", ".xml", ".yaml", ".yml", ".csv", ".tsv",
+    ".html", ".htm", ".eml",
+}
 
 
 @dataclass
@@ -59,6 +74,10 @@ class SourceView:
     # page number -> text, for paged documents (PDF). Lets the orchestrator
     # hand each hotel its own pages without parsing the PDF again.
     page_texts: dict = field(default_factory=dict)
+    # Pages whose content is (partly) a picture the reader could not turn
+    # into text (scan or pasted image, no OCR). Their prices are not in
+    # ``numbers``, so the price check must not run on them.
+    unread_pages: List[int] = field(default_factory=list)
 
     def slice_pages(self, pages: List[int]) -> "SourceView":
         """View limited to ``pages`` (1-based), renumbered like the
@@ -79,6 +98,7 @@ class SourceView:
             numbers=numbers_in_text(text),
             warnings=list(self.warnings),
             send_file=self.send_file,
+            unread_pages=[i for i, p in enumerate(pages, start=1) if p in self.unread_pages],
         )
 
     def llm_text(self) -> str:
@@ -90,6 +110,13 @@ class SourceView:
             intro += (
                 "It is the complete spreadsheet content with cell addresses; "
                 "treat these values as authoritative. "
+            )
+        elif self.engine == "text":
+            intro += (
+                "Text taken directly from the file (tables as 'a | b | c' "
+                "rows; merged cells appear once). "
+                + ("Where it is unclear, prefer the attached file. " if self.send_file
+                   else "No file is attached: this text is the whole contract. ")
             )
         else:
             intro += (
@@ -108,7 +135,8 @@ class SourceView:
 # Numbers (shared with grounding)
 # --------------------------------------------------------------------------
 
-_NUM_RE = re.compile(r"(?<![\w.])-?\d[\d.,' ]*\d|(?<![\w.])\d")
+# Not preceded by a digit or dot, so "USD120" / "EUR50" / "$US34" count.
+_NUM_RE = re.compile(r"(?<![\d.])-?\d[\d.,' ]*\d|(?<![\d.])\d")
 
 
 def numbers_in_text(text: str) -> Set[float]:
@@ -321,26 +349,34 @@ def docling_available() -> bool:
     return True
 
 
-def pdf_needs_ocr(path: Path) -> bool:
-    """True if any page lacks a usable text layer or is largely a picture."""
+def pdf_visual_pages(path: Path) -> List[int]:
+    """Pages (1-based) that lack a usable text layer or are largely a
+    picture (a scan, or a rate table pasted in as an image)."""
     import pdfplumber
 
+    out: List[int] = []
+    with pdfplumber.open(str(path)) as pdf:
+        for i, page in enumerate(pdf.pages, start=1):
+            if len(page.chars) < _OCR_MIN_CHARS:
+                out.append(i)
+                continue
+            area = float(page.width * page.height) or 1.0
+            covered = 0.0
+            for im in page.images:
+                w = min(im["x1"], page.width) - max(im["x0"], 0)
+                h = min(im["bottom"], page.height) - max(im["top"], 0)
+                covered += max(0.0, w) * max(0.0, h)
+            if covered / area >= _OCR_IMAGE_COVER:
+                out.append(i)
+    return out
+
+
+def pdf_needs_ocr(path: Path) -> bool:
+    """True if any page lacks a usable text layer or is largely a picture."""
     try:
-        with pdfplumber.open(str(path)) as pdf:
-            for page in pdf.pages:
-                if len(page.chars) < _OCR_MIN_CHARS:
-                    return True
-                area = float(page.width * page.height) or 1.0
-                covered = 0.0
-                for im in page.images:
-                    w = min(im["x1"], page.width) - max(im["x0"], 0)
-                    h = min(im["bottom"], page.height) - max(im["top"], 0)
-                    covered += max(0.0, w) * max(0.0, h)
-                if covered / area >= _OCR_IMAGE_COVER:
-                    return True
+        return bool(pdf_visual_pages(path))
     except Exception:  # noqa: BLE001 - unreadable text layer: OCR it
         return True
-    return False
 
 
 def _get_converter(ocr: bool = True):
@@ -432,6 +468,78 @@ def read_with_docling(path: Path) -> SourceView:
 # --------------------------------------------------------------------------
 
 
+def read_light(path: Path) -> SourceView:
+    """Model-free reader for every common format (see formats.py)."""
+    from . import formats
+
+    ext = path.suffix.lower()
+    page_texts: dict = {}
+    warnings: List[str] = []
+    unread: List[int] = []
+    if ext == ".pdf":
+        body, page_texts = formats.read_pdf_text(path)
+        unread = pdf_visual_pages(path)
+        if unread:
+            warnings.append(
+                f"Page(s) {', '.join(map(str, unread))} are a scan or contain "
+                "a large picture (often the rate table) that is not in this "
+                "text; read those values from the attached PDF pages."
+            )
+    elif ext == ".docx":
+        body = formats.read_docx(path)
+    elif ext == ".doc":
+        body = formats.read_doc(path)
+    elif ext == ".rtf":
+        body = formats.read_rtf(path)
+    elif ext in (".odt", ".ods", ".odp"):
+        body = formats.read_odf(path)
+    elif ext == ".pptx":
+        body = formats.read_pptx(path)
+    elif ext in (".csv", ".tsv"):
+        body = formats.read_csv(path)
+    elif ext in (".html", ".htm"):
+        body = formats.read_html(path)
+    elif ext == ".eml":
+        def attachment(p: Path) -> Optional[str]:
+            view = _read_any(p)
+            return view.text if view else None
+        body = formats.read_eml(path, attachment)
+    else:
+        body = formats.read_text(path)
+    if not body.strip():
+        raise ValueError("no text found")
+    header = f"# Document {path.name} (text extracted directly from the file)"
+    text = header + "\n" + body
+    return SourceView(
+        engine="text",
+        text=text,
+        numbers=numbers_in_text(text),
+        warnings=warnings,
+        send_file=ext in SEND_FILE_EXTS,
+        page_texts=page_texts,
+        unread_pages=unread,
+    )
+
+
+def _read_any(path: Path) -> Optional[SourceView]:
+    """Best available reader for ``path``: Excel grid, else Docling when
+    installed, else the light reader. ``None`` when nothing can read it
+    (the raw file is then sent, if OpenAI accepts the format)."""
+    ext = path.suffix.lower()
+    if ext in EXCEL_EXTS:
+        return read_excel(path)
+    if ext in DOCLING_EXTS and docling_available():
+        try:
+            return read_with_docling(path)
+        except Exception as e:  # noqa: BLE001
+            if ext not in LIGHT_EXTS:
+                raise
+            logger.warning("docling failed for %s (%s); using light reader", path.name, e)
+    if ext in LIGHT_EXTS:
+        return read_light(path)
+    return None
+
+
 def read_source(path: Path) -> Optional[SourceView]:
     """Addressed text view of ``path``, or ``None`` when we have no reader
     for it (caller then sends the raw file only). Never raises: a reader
@@ -440,19 +548,13 @@ def read_source(path: Path) -> Optional[SourceView]:
 
     if get_settings().reader_mode == "raw":
         return None
-    ext = path.suffix.lower()
     try:
-        if ext in EXCEL_EXTS:
-            view = read_excel(path)
-        elif ext in DOCLING_EXTS:
-            if not docling_available():
-                logger.info("reader: docling not installed; raw file for %s", path.name)
-                return None
-            view = read_with_docling(path)
-        else:
-            return None
+        view = _read_any(path)
     except Exception as e:  # noqa: BLE001
         logger.warning("reader failed for %s (%s); sending raw file", path.name, e)
+        return None
+    if view is None:
+        logger.info("reader: no reader for %s; raw file", path.name)
         return None
     if len(view.text) > MAX_TEXT_CHARS:
         logger.warning(

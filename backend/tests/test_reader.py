@@ -81,8 +81,8 @@ def test_read_source_raw_mode_and_unknown_types(tmp_path, monkeypatch) -> None:
     assert read_source(path) is None
     monkeypatch.setenv("READER_MODE", "parsed")
     get_settings.cache_clear()
-    other = tmp_path / "x.json"
-    other.write_text("{}")
+    other = tmp_path / "x.bin"
+    other.write_bytes(b"\x00")
     assert read_source(other) is None
 
 

@@ -104,7 +104,7 @@ export default function SimpleUpload() {
           <span className="text-sm font-medium text-slate-700">Contract file</span>
           <input
             type="file"
-            accept=".pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.csv,.tsv,.ods,.ppt,.pptx,.odp,.txt,.md,.html,.json,.xml,.png,.jpg,.jpeg,.webp,.gif"
+            accept=".pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.xlsm,.csv,.tsv,.ods,.ppt,.pptx,.odp,.txt,.md,.html,.htm,.json,.xml,.eml,.png,.jpg,.jpeg,.webp,.gif,.tif,.tiff,.bmp"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             disabled={status === "working"}
             className="mt-2 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-slate-700"

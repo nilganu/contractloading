@@ -77,21 +77,36 @@ def orchestrate_extraction(
     parallel.
     """
     file_path = Path(file_path)
-    if file_path.suffix.lower() != ".xls":
-        return _finalize(_orchestrate(file_path, options=options))
-
-    # Legacy .xls: openpyxl can't read it, so the local outline and the
-    # sheet splitter would crash. Convert once to .xlsx (same stem, so the
-    # filename shown to the LLM and in exports stays recognisable).
-    conv_dir = Path(tempfile.mkdtemp(prefix="hotel-xls-"))
+    conv_dir = Path(tempfile.mkdtemp(prefix="hotel-input-"))
     try:
-        converted = convert_xls_to_xlsx(
-            file_path, conv_dir / f"{file_path.stem}.xlsx"
-        )
-        logger.info("converted legacy .xls to %s", converted.name)
-        return _finalize(_orchestrate(converted, options=options))
+        source = _normalize_input(file_path, conv_dir)
+        return _finalize(_orchestrate(source, options=options))
     finally:
         shutil.rmtree(conv_dir, ignore_errors=True)
+
+
+def _normalize_input(file_path: Path, conv_dir: Path) -> Path:
+    """Convert formats nothing downstream reads into one that is (same stem,
+    so names shown to the LLM and in exports stay recognisable):
+    - .xls -> .xlsx (openpyxl, the outline and the sheet splitter need it);
+    - .tif/.tiff/.bmp scans -> .pdf (all pages; OpenAI and the readers take
+      PDF, not TIFF/BMP).
+    Every other format is read as it is."""
+    ext = file_path.suffix.lower()
+    if ext == ".xls":
+        converted = convert_xls_to_xlsx(file_path, conv_dir / f"{file_path.stem}.xlsx")
+        logger.info("converted legacy .xls to %s", converted.name)
+        return converted
+    if ext in (".tif", ".tiff", ".bmp"):
+        from PIL import Image, ImageSequence
+
+        dest = conv_dir / f"{file_path.stem}.pdf"
+        with Image.open(file_path) as im:
+            frames = [f.convert("RGB") for f in ImageSequence.Iterator(im)]
+        frames[0].save(dest, save_all=True, append_images=frames[1:], resolution=200)
+        logger.info("converted %s scan (%d page(s)) to PDF", ext, len(frames))
+        return dest
+    return file_path
 
 
 def _finalize(extraction: ContractExtraction) -> ContractExtraction:

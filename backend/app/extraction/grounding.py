@@ -74,7 +74,22 @@ def add_grounding_notes(
     ungrounded amounts."""
     if view is None:
         return 0
-    misses = ungrounded_amounts(extraction, view)
+    if view.unread_pages:
+        # Part of the source is a picture the reader couldn't turn into
+        # text: every price on it would be flagged "not found" wrongly.
+        misses = []
+        extraction.notes.append(ExtractionNote(
+            category="Other",
+            hotel_name=extraction.hotels[0].metadata.name if extraction.hotels else None,
+            note=(
+                "Prices were not checked against the source: page(s) "
+                f"{', '.join(map(str, view.unread_pages))} are a scan or picture "
+                "and were read by the model from the image. Check them against "
+                "the contract."
+            ),
+        ))
+    else:
+        misses = ungrounded_amounts(extraction, view)
     by_hotel: dict = {}
     for hotel, where, v in misses:
         by_hotel.setdefault(hotel, []).append(f"{where} = {v:g}")
