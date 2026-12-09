@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -11,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -21,121 +23,102 @@ from ..schemas.models import (
     FIXED_SUPP_HEADERS,
     STRICT_TEMPLATE_CHILD_COLUMNS,
 )
-from ..extraction.moonstride_mapper import map_extraction
-from ..extraction.orchestrator import orchestrate_extraction
-from ..extraction.review_notes import write_review_notes
+from ..services import bundle_jobs
 from ..services import jobs as job_service
+from ..services.bundle import build_bundle, bundle_download_name, friendly_error
 from ..services.moonstride_templates import TEMPLATES as MOONSTRIDE_TEMPLATES
-from ..services.moonstride_templates import preview_moonstride, write_raw_rows
+from ..services.moonstride_templates import preview_moonstride
 from ..services.parsers.excel import cell_at, parse_excel
-from ..services.supplement_template import write_supplement_rows
 
 router = APIRouter(prefix="/api/contracts", tags=["contracts"])
+
+
+# File types the simple page accepts (mirrors the page's file picker).
+ALLOWED_UPLOAD_EXTS = {
+    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".xlsm", ".csv",
+    ".tsv", ".ods", ".ppt", ".pptx", ".odp", ".txt", ".md", ".html", ".htm",
+    ".json", ".xml", ".eml", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif",
+    ".tiff", ".bmp",
+}
+
+
+async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
+    """Read and check an upload: known type, not empty, not too big."""
+    name = Path(file.filename or "contract").name or "contract"
+    ext = Path(name).suffix.lower()
+    if ext not in ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(
+            415, f"This file type ({ext or 'none'}) can't be read. Upload a PDF, Excel, Word or image file."
+        )
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    content = await file.read(limit + 1)
+    if not content:
+        raise HTTPException(400, "The file is empty.")
+    if len(content) > limit:
+        raise HTTPException(
+            413, f"The file is larger than {get_settings().max_upload_mb} MB."
+        )
+    return content, name
+
+
+@router.post("/bundle-jobs", status_code=202)
+async def create_bundle_job(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """Start a background extraction. Returns at once with the job; poll
+    GET /bundle-jobs/{id} and download from /bundle-jobs/{id}/download."""
+    content, name = await _read_upload(file)
+    job_id = await run_in_threadpool(bundle_jobs.submit, content, name)
+    return bundle_jobs.get(job_id) or {"id": job_id, "status": "queued"}
+
+
+@router.get("/bundle-jobs/{job_id}")
+def get_bundle_job(job_id: str) -> Dict[str, Any]:
+    job = bundle_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "This job was not found. It may have expired; please upload the file again.")
+    return job
+
+
+@router.get("/bundle-jobs/{job_id}/download")
+def download_bundle_job(job_id: str) -> FileResponse:
+    found = bundle_jobs.zip_for(job_id)
+    if found is None:
+        raise HTTPException(404, "The ZIP is not ready, or it has expired.")
+    path, original = found
+    return FileResponse(
+        path, filename=bundle_download_name(original), media_type="application/zip"
+    )
 
 
 @router.post("/extract-and-export")
 async def extract_and_export(
     file: UploadFile = File(...),
 ) -> FileResponse:
-    """End-to-end: upload contract -> GPT canonical extraction with strict
-    json_schema -> deterministic mapping -> two Moonstride Excel files
-    (hotel + supplements) bundled into a single ZIP.
+    """Synchronous version: the request stays open until the ZIP is ready.
 
-    The LLM never writes Moonstride column names directly; that mapping —
-    including Days="1234567", Standard/Count/Index blanking, forced Yes
-    fields, and DD-MM-YYYY date formatting — lives in
-    ``extraction.moonstride_mapper`` and is 100% testable in isolation.
+    Kept for scripts and older pages. Browsers should use /bundle-jobs,
+    because a request that stays open for minutes is often cut by proxies.
     """
-    import uuid as _uuid
-    import zipfile as _zipfile
-
-    suffix = Path(file.filename or "contract").suffix or ".bin"
+    content, name = await _read_upload(file)
     settings = get_settings()
-    in_dir = settings.storage_path / "uploads"
-    in_dir.mkdir(parents=True, exist_ok=True)
-    tmp_in = in_dir / f"in-{_uuid.uuid4().hex[:8]}{suffix}"
-    tmp_in.write_bytes(await file.read())
-
-    stem = Path(file.filename or "contract").stem
-    out_dir = settings.storage_path / "exports"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    run_id = _uuid.uuid4().hex[:8]
-    hotel_path = out_dir / f"{stem}-moonstride-{run_id}.xlsx"
-    supp_path = out_dir / f"{stem}-supplements-{run_id}.xlsx"
-    notes_path = out_dir / f"{stem}-review-notes-{run_id}.xlsx"
-    zip_path = out_dir / f"{stem}-bundle-{run_id}.zip"
-
+    tmp_in = settings.storage_path / "uploads" / f"in-{uuid.uuid4().hex[:8]}{Path(name).suffix.lower()}"
+    tmp_in.write_bytes(content)
     try:
-        # 1. Canonical extraction. The orchestrator decides single-shot vs
-        # multi-hotel decomposition; multi-hotel files get one focused
-        # sub-file extraction per hotel, in parallel.
-        try:
-            # Extraction takes minutes of blocking work (OpenAI calls, file
-            # parsing). Run it in a worker thread: on the event loop it would
-            # freeze the whole server, health checks would time out and the
-            # host (Render) would restart it mid-request.
-            extraction = await run_in_threadpool(
-                orchestrate_extraction, tmp_in, options={}
-            )
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-        except RuntimeError as e:
-            raise HTTPException(500, f"Extraction failed: {e}")
-        except Exception as e:  # noqa: BLE001 - surface OpenAI/network errors
-            # OpenAI raises RateLimitError / AuthenticationError / APIError —
-            # none subclass RuntimeError, so without this catch FastAPI hides
-            # them behind a generic 500. Surface the real reason instead.
-            msg = f"{type(e).__name__}: {e}"
-            if "insufficient_quota" in msg or "RateLimitError" in msg:
-                raise HTTPException(
-                    402,
-                    "OpenAI quota exhausted — top up at https://platform.openai.com/account/billing.",
-                )
-            if "AuthenticationError" in msg or "Incorrect API key" in msg:
-                raise HTTPException(
-                    401, "OpenAI API key rejected — check backend/.env."
-                )
-            raise HTTPException(500, f"Extraction failed: {msg}")
-
-        if not extraction.hotels:
-            raise HTTPException(
-                502, "Model returned no hotels in the canonical extraction."
-            )
-
-        # 2. Deterministic mapping -> Moonstride rows.
-        mapped = map_extraction(extraction)
-
-        # 3. Hotel xlsx (existing pass-through writer).
-        write_raw_rows(mapped.hotel_rows, mapped.template_id, hotel_path)
-
-        # 4. Supplement xlsx — always written, even when no supplements;
-        # header-only output distinguishes "no supplements" from "failed".
-        write_supplement_rows(mapped.supplement_rows, supp_path)
-
-        # 4b. Review notes (model notes + amounts not found in the source).
-        write_review_notes(extraction, notes_path)
-
-        # 5. Bundle into a ZIP. Inner filenames are deterministic (no uuid).
-        with _zipfile.ZipFile(
-            zip_path, mode="w", compression=_zipfile.ZIP_DEFLATED
-        ) as zf:
-            zf.write(hotel_path, arcname=f"{stem}-moonstride.xlsx")
-            zf.write(supp_path, arcname=f"{stem}-supplements.xlsx")
-            zf.write(notes_path, arcname=f"{stem}-review-notes.xlsx")
-
-        return FileResponse(
-            zip_path,
-            filename=f"{stem}-moonstride-bundle.zip",
-            media_type="application/zip",
+        # Minutes of blocking work: run it in a worker thread so the server
+        # keeps answering health checks.
+        zip_path = await run_in_threadpool(
+            build_bundle, tmp_in, name, settings.storage_path / "exports"
         )
+    except Exception as exc:  # noqa: BLE001
+        err = friendly_error(exc)
+        raise HTTPException(err.status_code, str(err))
     finally:
-        # Clean up temp upload + intermediates (FileResponse already
-        # streams the ZIP before this block runs).
-        for p in (tmp_in, hotel_path, supp_path, notes_path):
-            try:
-                p.unlink()
-            except OSError:
-                pass
+        tmp_in.unlink(missing_ok=True)
+    return FileResponse(
+        zip_path,
+        filename=bundle_download_name(name),
+        media_type="application/zip",
+        background=BackgroundTask(zip_path.unlink, missing_ok=True),
+    )
 
 
 @router.post("/upload")

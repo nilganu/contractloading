@@ -87,6 +87,29 @@ class Job(Base):
         }
 
 
+class BundleJob(Base):
+    """One upload on the simple page: contract in, moonstride ZIP out.
+
+    The upload request only records the job; a background worker does the
+    extraction and the page polls for the result, so no HTTP request stays
+    open for minutes (proxies and office networks cut those)."""
+
+    __tablename__ = "bundle_jobs"
+
+    id = Column(String, primary_key=True)  # unguessable uuid4 hex
+    status = Column(String, nullable=False, default="queued")  # queued|running|done|failed
+    stage = Column(String, nullable=True)
+    file_name = Column(String, nullable=False)
+    file_size = Column(Integer, nullable=False, default=0)
+    upload_path = Column(String, nullable=True)
+    zip_path = Column(String, nullable=True)
+    error = Column(Text, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
 

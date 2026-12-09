@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     prompt_version: str = Field(default="v1", alias="PROMPT_VERSION")
     parser_version: str = Field(default="v1", alias="PARSER_VERSION")
 
+    # Background bundle jobs (upload returns at once; the page polls).
+    max_upload_mb: int = Field(default=25, alias="MAX_UPLOAD_MB")
+    # Extractions held in memory at the same time. Each one can use a few
+    # hundred MB, so keep this small on a 512 MB instance; extra jobs wait.
+    max_concurrent_jobs: int = Field(default=2, alias="MAX_CONCURRENT_JOBS")
+    # Finished ZIPs (and their job records) are deleted after this long.
+    bundle_retention_hours: int = Field(default=24, alias="BUNDLE_RETENTION_HOURS")
+
     allowed_origins: str = Field(
         default="http://localhost:5173,http://127.0.0.1:5173",
         alias="ALLOWED_ORIGINS",
