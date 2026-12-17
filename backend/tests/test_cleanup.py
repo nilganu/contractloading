@@ -220,3 +220,50 @@ def test_same_dates_with_and_without_season_label_are_one_supplement() -> None:
     ])
     _finalize(x)
     assert len(x.supplements) == 1
+
+
+# --- villa rate sheets: no meal plan, shared season boundary days, duplicate rooms
+
+
+def test_hotel_without_meal_plan_still_gets_rate_rows() -> None:
+    h = _hotel(rates=[Rate(room_name="DBL", season_label="S1", meal_code="", dbl=3950)])
+    h.meal_plans = []
+    x = _finalize(_x([h]))
+    assert [(m.code, m.canonical) for m in x.hotels[0].meal_plans] == [("RO", "Room only")]
+    rows = map_extraction(x).hotel_rows
+    assert len(rows) == 1
+    assert rows[0]["Meal Plan"] == "Room only" and rows[0]["Adult 2 (DBL)"] == 3950
+    assert any("names no meal plan" in n.note for n in x.notes)
+
+
+def test_meal_code_used_by_rates_becomes_the_meal_plan() -> None:
+    h = _hotel(rates=[Rate(room_name="DBL", season_label="S1", meal_code="RO", dbl=100)])
+    h.meal_plans = []
+    x = _finalize(_x([h]))
+    assert [(m.code, m.canonical) for m in x.hotels[0].meal_plans] == [("RO", "Room only")]
+    assert len(map_extraction(x).hotel_rows) == 1
+
+
+def test_back_to_back_seasons_end_the_day_before() -> None:
+    seasons = [
+        Season(label="Winter", start_date="2025-01-07", end_date="2025-02-15"),
+        Season(label="Presidents", start_date="2025-02-15", end_date="2025-02-22"),
+        Season(label="Spring", start_date="2025-02-22", end_date="2025-03-29"),
+        Season(label="Summer", start_date="2025-03-30", end_date="2025-08-30"),
+    ]
+    rates = [Rate(room_name="DBL", season_label=s.label, meal_code="BB", dbl=100) for s in seasons]
+    x = _finalize(_x([_hotel(seasons=seasons, rates=rates)]))
+    ends = {s.label: s.end_date for s in x.hotels[0].seasons}
+    assert ends == {"Winter": "2025-02-14", "Presidents": "2025-02-21",
+                    "Spring": "2025-03-29", "Summer": "2025-08-30"}
+    assert not any("Overlapping seasons" in n.note for n in x.notes)
+
+
+def test_duplicate_room_names_kept_once_with_a_note() -> None:
+    h = _hotel()
+    h.rooms = [RoomType(name="Solara", max_pax=5), RoomType(name="Solara", max_pax=7)]
+    h.rates = [Rate(room_name="Solara", season_label="S1", meal_code="BB", dbl=7250)]
+    x = _finalize(_x([h]))
+    assert len(x.hotels[0].rooms) == 1
+    assert len(map_extraction(x).hotel_rows) == 1
+    assert any("same name" in n.note for n in x.notes)

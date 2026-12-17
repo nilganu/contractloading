@@ -213,6 +213,37 @@ For per-villa grids (LUX South Ari Atoll style): one price per
 occupancy). Leave `sgl` null unless a separate single-occupancy line
 exists.
 
+**Villas priced by number of bedrooms.** Villa collections often list
+each villa with one row per bedroom count (a "BR" / "Bedrooms" column:
+4, 5, 6 ...), each row priced for the whole villa with that many
+bedrooms open. For such a villa:
+- Emit ONE `RoomType` per bedroom count, named "<N> Bedroom Villa"
+  ("5 Bedroom Villa", "6 Bedroom Villa"). Room names inside a hotel MUST
+  be unique: rates join on them, so two rooms with the same name lose
+  their prices.
+- Emit only the bedroom counts printed for THAT villa. Never take rows
+  from the villa above or below it in the table.
+- The villa name is usually a merged cell, printed once and centred
+  beside its block of rows. The block runs from the horizontal rule
+  above the name to the rule below it, so rows printed ABOVE the name
+  line belong to it too. In text or OCR output the name appears beside
+  the middle row of its block: assign rows to villas by these blocks,
+  not by the nearest name line. Check on the page image where each
+  villa's block begins and ends.
+- A bedroom count is not a guest count: leave `min_adult`, `max_adult`
+  and `max_pax` null unless the contract says how many guests it sleeps.
+- Put the villa price in `dbl`, as for any per-villa grid.
+- When no meal plan is stated, use one meal plan `{"code": "RO",
+  "canonical": "Room only"}` and `meal_code` "RO" on every rate.
+
+**Merged cells.** A price is often printed once in a cell that spans
+several rows (every bedroom count or room type of a villa) or several
+columns (several seasons). That price applies to EVERY row and column
+the cell spans: emit a `Rate` for each. A blank-looking cell beside a
+merged price is not a missing price. "NA", "N/A", "-" or "n/a" means
+not available: emit no `Rate` for that cell, and do not shift the
+prices to the left or right to fill it.
+
 **Room-view supplements stay on the HOTEL side, NOT the supplement
 file.** A common contract layout (Volonline-style) has ONE base room
 priced in a per-season column (e.g. "SUPERIOR GV" at 40 / 38 / 50 EUR

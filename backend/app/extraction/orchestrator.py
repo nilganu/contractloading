@@ -44,6 +44,7 @@ from .outline import (
 from .cleanup import (
     align_hotel_names,
     drop_undated_copies,
+    ensure_meal_plans,
     flag_overlapping_seasons,
     tidy_extraction,
 )
@@ -497,6 +498,9 @@ def _retry_until_rates_filled(
         extraction.hotels[0],
     )
 
+    # The missing-rate check counts room × season × meal plan, and skips a
+    # hotel with no meal plan; villa sheets often name none.
+    ensure_meal_plans(extraction)
     _dedup_canonical(target)
 
     for attempt in range(1, _MAX_RATE_RETRIES + 1):
@@ -753,7 +757,12 @@ def _build_missing_rates_directive(
         f"(room_name, season_label, meal_code) combinations, each with "
         f"the correct sgl/dbl/tpl/qdp values from the contract. Use the "
         f"EXACT same strings for room_name / season_label / meal_code as "
-        f"in your previous output. Missing triples: {triples_str}.{overflow}"
+        f"in your previous output. Missing triples: {triples_str}.{overflow} "
+        f"Look for merged cells: a price printed once in a cell spanning "
+        f"several rows (e.g. every bedroom count or room type of one villa) "
+        f"or several columns applies to each row and column it spans, even "
+        f"though it is written next to only one of them. Only a cell that "
+        f"reads NA / N/A / - has no price."
     )
 
 

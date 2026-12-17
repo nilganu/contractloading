@@ -12,6 +12,14 @@ Each step fixes a class of model mistake, never a specific contract:
 * ``fix_breakfast_meal_plans`` – breakfast codes (ABF, CBF, "Room +
   breakfast") read as the "American" (full-board) plan become "Bed and
   Breakfast".
+* ``close_season_boundaries`` – back-to-back seasons written "07 Jan - 15 Feb,
+  15 Feb - 22 Feb" share a day: the end date is the check-out day, so the
+  earlier season ends the day before.
+* ``ensure_meal_plans`` – villa and apartment sheets often name no meal
+  plan, and a hotel with no meal plan produced no rate rows at all; such
+  rates become "Room only".
+* ``drop_duplicate_rooms`` – two room types read with the same name can't
+  be told apart by their rates; keep one and add a review note.
 * ``flag_overlapping_seasons`` – seasons that partly overlap for the same
   room and meal plan would clash on import; add a review note.
 """
@@ -19,10 +27,10 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Dict, List, Optional, Set, Tuple
 
-from .canonical import ContractExtraction, ExtractionNote, Season
+from .canonical import ContractExtraction, ExtractionNote, MealPlanEntry, Season
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +171,99 @@ def _d(value: Optional[str]) -> Optional[date]:
         return None
 
 
+def close_season_boundaries(extraction: ContractExtraction) -> int:
+    """Back-to-back seasons that share their boundary day: the earlier one
+    ends the day before the later one starts. Returns seasons changed."""
+    changed = 0
+    for hotel in extraction.hotels:
+        dated = [(s, _d(s.start_date), _d(s.end_date)) for s in hotel.seasons]
+        dated = [(s, a, b) for s, a, b in dated if a and b and a < b]
+        starts = {a for _, a, _ in dated}
+        for season, start, end in dated:
+            if end not in starts:
+                continue
+            new_end = (end - timedelta(days=1)).isoformat()
+            old = (season.start_date, season.end_date)
+            # Supplements that copied this season's dates move with it.
+            for s in extraction.supplements or []:
+                if (s.hotel_name == hotel.metadata.name
+                        and s.season_label == season.label
+                        and (s.start_date, s.end_date) == old):
+                    s.end_date = new_end
+            season.end_date = new_end
+            changed += 1
+    if changed:
+        logger.info("ended %d season(s) the day before the next one starts", changed)
+    return changed
+
+
+_MEAL_GUESS = {
+    "RO": "Room only", "EP": "Room only", "BB": "Bed and Breakfast",
+    "HB": "Half board", "FB": "Full board", "AI": "All inclusive",
+}
+
+
+def ensure_meal_plans(extraction: ContractExtraction) -> int:
+    """Give every priced hotel a meal plan its rates point at. A hotel with
+    rates but no meal plan otherwise produces an empty hotel file."""
+    fixed = 0
+    for hotel in extraction.hotels:
+        if not hotel.rates:
+            continue
+        codes = {mp.code for mp in hotel.meal_plans}
+        if not hotel.meal_plans:
+            used = sorted({r.meal_code for r in hotel.rates if (r.meal_code or "").strip()})
+            if not used:
+                hotel.meal_plans.append(MealPlanEntry(code="RO", canonical="Room only"))
+            for code in used:
+                hotel.meal_plans.append(MealPlanEntry(
+                    code=code, canonical=_MEAL_GUESS.get(code.upper(), "Room only"),
+                ))
+            codes = {mp.code for mp in hotel.meal_plans}
+            fixed += 1
+            extraction.notes.append(ExtractionNote(
+                category="Other", hotel_name=hotel.metadata.name,
+                note="The contract names no meal plan, so the rates were loaded as "
+                     f"{', '.join(mp.canonical for mp in hotel.meal_plans)}. Check this.",
+            ))
+        if len(hotel.meal_plans) == 1:
+            only = hotel.meal_plans[0].code
+            for r in hotel.rates:
+                if r.meal_code not in codes:
+                    r.meal_code = only
+    if fixed:
+        logger.info("added a default meal plan to %d hotel(s)", fixed)
+    return fixed
+
+
+def drop_duplicate_rooms(extraction: ContractExtraction) -> int:
+    """Keep one room per name: rates join on the name, so duplicates would
+    give the same prices twice. Returns rooms removed."""
+    removed = 0
+    for hotel in extraction.hotels:
+        seen: Set[str] = set()
+        keep = []
+        dupes: Set[str] = set()
+        for room in hotel.rooms:
+            key = room.name.strip().casefold()
+            if key in seen:
+                dupes.add(room.name)
+                continue
+            seen.add(key)
+            keep.append(room)
+        if dupes:
+            removed += len(hotel.rooms) - len(keep)
+            hotel.rooms = keep
+            extraction.notes.append(ExtractionNote(
+                category="Source ambiguity", hotel_name=hotel.metadata.name,
+                note="Several room types were read with the same name ("
+                     + ", ".join(sorted(dupes)) + "), so their prices could not be "
+                     "told apart and only one was kept. Check the rooms against the contract.",
+            ))
+    return removed
+
+
+
 def flag_overlapping_seasons(extraction: ContractExtraction) -> int:
     """Add a review note for seasons that partly overlap on the same room/meal."""
     flagged = 0
@@ -250,6 +351,9 @@ def tidy_extraction(extraction: ContractExtraction) -> ContractExtraction:
     orchestrator right after, once hotel names agree)."""
     align_hotel_names(extraction)
     expand_season_ranges(extraction)
+    close_season_boundaries(extraction)
     expand_supplement_ranges(extraction)
     fix_breakfast_meal_plans(extraction)
+    ensure_meal_plans(extraction)
+    drop_duplicate_rooms(extraction)
     return extraction
