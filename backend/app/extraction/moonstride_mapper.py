@@ -391,6 +391,8 @@ def build_hotel_rows(
             for season in seasons:
                 for meal in meals:
                     rate = rate_index.get((room.name, season.label, meal.code))
+                    if rate and rate.unavailable:
+                        continue
                     row: Dict[str, Any] = dict(base)
                     row["Room Name"] = room.name
                     row["Bed Type"] = room.bed_type
@@ -998,6 +1000,8 @@ def _group_by_delta(deltas: Dict[int, float]) -> List[Tuple[Tuple[int, int], flo
 
 
 def map_extraction(extraction: ContractExtraction) -> MappingResult:
+    if any(r.unit_rate is not None for h in extraction.hotels for r in h.rates):
+        raise ValueError("Entire-unit price cannot be mapped to occupancy columns without an approved import mapping.")
     template_id, hotel_rows = build_hotel_rows(extraction)
     supplement_rows = build_supplement_rows(extraction)
     # Derive meal-plan-upgrade supplements from the rate matrix (BB → HB

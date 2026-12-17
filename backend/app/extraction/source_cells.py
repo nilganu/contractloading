@@ -31,6 +31,7 @@ class SourceCell:
         if self.cancelled:
             return None
         raw = self.content.strip()
+        dollar_format = bool(re.match(r'(?i)^(?:USD|US\$|\$US|\$)\s*', raw))
         if raw.endswith('%') != percentage:
             return None
         if self.native_number is not None:
@@ -57,7 +58,10 @@ class SourceCell:
                 raw = ''.join(parts)
             elif len(parts[-1]) == 3:
                 # Ambiguous locale: 1,250 may mean 1250 or 1.250. Never guess.
-                return None
+                if sep == ',' and dollar_format:
+                    raw = ''.join(parts)
+                else:
+                    return None
             else:
                 raw = raw.replace(',', '.')
         try:

@@ -7,6 +7,7 @@ verification happens locally and no Azure calls occur in the default mode.
 from __future__ import annotations
 
 import time
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,9 +17,11 @@ from .reader import SourceView, numbers_in_text
 from .source_cells import SourceCell
 
 API_VERSION = '2024-11-30'
+logger = logging.getLogger(__name__)
 
 
-def analyze_layout(path: Path, endpoint: str, key: str, timeout: int = 180) -> dict:
+def analyze_layout(path: Path, endpoint: str, key: str, timeout: int = 180,
+                   *, pages: str | None = None) -> dict:
     base = endpoint.rstrip('/')
     origin = urlsplit(base)
     if origin.scheme != 'https' or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
@@ -27,12 +30,19 @@ def analyze_layout(path: Path, endpoint: str, key: str, timeout: int = 180) -> d
         raise ValueError('AZURE_DOCUMENT_KEY is not configured')
     deadline = time.monotonic() + max(1, timeout)
     with httpx.Client(timeout=min(30, max(1, timeout)), follow_redirects=False) as client:
-        response = client.post(
-            f'{base}/documentintelligence/documentModels/prebuilt-layout:analyze',
-            params={'api-version': API_VERSION, 'outputContentFormat': 'markdown', 'stringIndexType': 'unicodeCodePoint'},
-            headers={'Ocp-Apim-Subscription-Key': key, 'Content-Type': 'application/octet-stream'},
-            content=path.read_bytes(),
-        )
+        params = {'api-version': API_VERSION, 'outputContentFormat': 'markdown', 'stringIndexType': 'unicodeCodePoint'}
+        if pages:
+            params['pages'] = pages
+        for attempt in range(3):
+            response = client.post(
+                f'{base}/documentintelligence/documentModels/prebuilt-layout:analyze',
+                params=params,
+                headers={'Ocp-Apim-Subscription-Key': key, 'Content-Type': 'application/octet-stream'},
+                content=path.read_bytes(),
+            )
+            if response.status_code != 429 or attempt == 2 or time.monotonic() + 3 >= deadline:
+                break
+            time.sleep(3)
         response.raise_for_status()
         operation = response.headers.get('Operation-Location', '')
         location = urlsplit(operation)
@@ -55,7 +65,7 @@ def analyze_layout(path: Path, endpoint: str, key: str, timeout: int = 180) -> d
     raise TimeoutError('Azure document analysis timed out')
 
 
-def layout_to_view(result: dict, filename: str) -> SourceView:
+def layout_to_view(result: dict, filename: str, *, table_offset: int = 0) -> SourceView:
     page_texts = {}
     content = result.get('content', '')
     for page in result.get('pages', []):
@@ -64,7 +74,7 @@ def layout_to_view(result: dict, filename: str) -> SourceView:
             content[x['offset']:x['offset'] + x['length']] for x in page.get('spans', [])
         ) or '\n'.join(x.get('content', '') for x in page.get('lines', []))
     cells = {}
-    for table_no, table in enumerate(result.get('tables', []), 1):
+    for table_no, table in enumerate(result.get('tables', []), table_offset + 1):
         group = f'T{table_no}'
         fallback_regions = table.get('boundingRegions', [])
         for raw in table.get('cells', []):
@@ -103,6 +113,49 @@ def layout_to_view(result: dict, filename: str) -> SourceView:
 def read_with_azure(path: Path) -> SourceView:
     from ..config import get_settings
     settings = get_settings()
-    return layout_to_view(analyze_layout(path, settings.azure_document_endpoint,
-                                         settings.azure_document_key,
-                                         settings.azure_document_timeout), path.name)
+    def analyze(pages: str | None = None) -> dict:
+        return analyze_layout(path, settings.azure_document_endpoint,
+                              settings.azure_document_key,
+                              settings.azure_document_timeout, pages=pages)
+
+    result = analyze()
+    view = layout_to_view(result, path.name)
+    if path.suffix.lower() != '.pdf':
+        return view
+
+    # The F0 tier may silently return only the first two pages, even if the
+    # request was made for the entire PDF. Never equate a successful response
+    # with full document coverage; compare returned page IDs to the PDF.
+    from pypdf import PdfReader
+    expected = set(range(1, len(PdfReader(str(path)).pages) + 1))
+    observed = {int(p['pageNumber']) for p in result.get('pages', [])}
+    missing = sorted(expected - observed)
+    if not missing:
+        return view
+    logger.warning('Azure returned %d/%d PDF pages; requesting missing page ranges', len(observed & expected), len(expected))
+    table_offset = len(result.get('tables', []))
+    # Bound work on unexpectedly huge/truncated files. Anything not recovered
+    # is explicitly unread and the strict export gate requires human review.
+    for start in range(0, min(len(missing), 64), 2):
+        batch = missing[start:start+2]
+        try:
+            extra = analyze(','.join(str(p) for p in batch))
+            returned = {int(p['pageNumber']) for p in extra.get('pages', [])}
+            if not returned or not returned.issubset(set(batch)):
+                raise ValueError('Azure returned unexpected page IDs for the requested range')
+            part = layout_to_view(extra, path.name, table_offset=table_offset)
+            table_offset += len(extra.get('tables', []))
+            view.page_texts.update({p: t for p, t in part.page_texts.items() if p in returned})
+            view.cells.update({k: c for k, c in part.cells.items() if c.page in returned})
+            view.numbers.update(part.numbers)
+            observed.update(returned)
+        except Exception as exc:
+            logger.warning('Azure range %s failed (%s); mark coverage incomplete', batch, type(exc).__name__)
+    missing = sorted(expected - observed)
+    view.unread_pages = sorted(set(missing) | {p for p in expected if not view.page_texts.get(p, '').strip()})
+    if missing:
+        view.warnings.append(f'Azure page coverage incomplete; missing source pages: {missing}. Review required.')
+    view.text = f'# {path.name} (Azure Document Intelligence Layout)\n' + '\n'.join(
+        f'\n<!-- page {p} -->\n{t}' for p, t in sorted(view.page_texts.items())
+    )
+    return view

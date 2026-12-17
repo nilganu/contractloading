@@ -107,6 +107,40 @@ class SourceEvidenceTests(TestCase):
         self.assertIn('P1:T1:R2:C2', view.text)
         self.assertEqual(set(view.slice_pages([2]).cells), {'P2:T2:R1:C1'})
 
+    def test_azure_truncated_pdf_recovers_missing_page_ranges(self):
+        from app.extraction.azure_reader import read_with_azure
+        from pypdf import PdfWriter
+        path = Path(self.temp.name) / 'five.pdf'
+        writer = PdfWriter()
+        for _ in range(5):
+            writer.add_blank_page(width=100, height=100)
+        writer.write(path)
+
+        def result(pages):
+            return {'content': 'rate', 'pages': [{'pageNumber': p, 'lines': [{'content': 'rate'}]} for p in pages],
+                    'tables': [{'cells': [{'rowIndex': 0, 'columnIndex': 0, 'content': str(p * 100),
+                                          'boundingRegions': [{'pageNumber': p}]}]} for p in pages]}
+        with mock.patch('app.extraction.azure_reader.analyze_layout', side_effect=[result([1, 2]), result([3, 4]), result([5])]) as calls:
+            view = read_with_azure(path)
+        self.assertEqual([c.kwargs.get('pages') for c in calls.call_args_list], [None, '3,4', '5'])
+        self.assertEqual(set(view.page_texts), {1,2,3,4,5})
+        self.assertEqual(view.unread_pages, [])
+        self.assertEqual(set(view.cells), {'P1:T1:R1:C1','P2:T2:R1:C1','P3:T3:R1:C1','P4:T4:R1:C1','P5:T5:R1:C1'})
+
+    def test_azure_missing_pages_remain_unread_after_failed_recovery(self):
+        from app.extraction.azure_reader import read_with_azure
+        from pypdf import PdfWriter
+        path = Path(self.temp.name) / 'three.pdf'
+        writer = PdfWriter()
+        for _ in range(3):
+            writer.add_blank_page(width=100, height=100)
+        writer.write(path)
+        result = {'content': 'text', 'pages': [{'pageNumber': p,'lines':[{'content':'text'}]} for p in (1,2)]}
+        with mock.patch('app.extraction.azure_reader.analyze_layout', side_effect=[result, RuntimeError('request failed')]):
+            view = read_with_azure(path)
+        self.assertEqual(view.unread_pages, [3])
+        self.assertTrue(any('coverage incomplete' in w for w in view.warnings))
+
     def test_locale_and_percent_literals(self):
         from decimal import Decimal
         def cell(content):

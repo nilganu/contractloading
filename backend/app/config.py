@@ -34,8 +34,8 @@ class Settings(BaseSettings):
     azure_document_endpoint: str = Field(default="", alias="AZURE_DOCUMENT_ENDPOINT")
     azure_document_key: str = Field(default="", alias="AZURE_DOCUMENT_KEY")
     azure_document_timeout: int = Field(default=180, alias="AZURE_DOCUMENT_TIMEOUT")
-    # Off by default so existing deployments continue to generate review drafts.
-    strict_source_validation: bool = Field(default=False, alias="STRICT_SOURCE_VALIDATION")
+    # Fail closed by default; opt out only for legacy development tests.
+    strict_source_validation: bool = Field(default=True, alias="STRICT_SOURCE_VALIDATION")
     source_evidence_retry: bool = Field(default=False, alias="SOURCE_EVIDENCE_RETRY")
 
     database_url: str = Field(default="sqlite:///./hotel.db", alias="DATABASE_URL")

@@ -50,6 +50,8 @@ from .cleanup import (
 )
 from .grounding import add_grounding_notes, add_source_evidence_notes, rate_evidence_problem
 from .reader import SourceView, read_source
+from .rate_tables import reconcile_rate_tables, review_draft
+from .splitters import list_hidden_excel_sheets
 from .splitters import (
     convert_xls_to_xlsx,
     list_pdf_page_count,
@@ -81,7 +83,12 @@ def orchestrate_extraction(
     conv_dir = Path(tempfile.mkdtemp(prefix="hotel-input-"))
     try:
         source = _normalize_input(file_path, conv_dir)
-        return _finalize(_orchestrate(source, options=options))
+        extraction = _orchestrate(source, options=options)
+        if source.suffix.lower() in (".xlsx", ".xls"):
+            hidden = list_hidden_excel_sheets(source)
+            if hidden:
+                extraction.notes.append(ExtractionNote(category="Source ambiguity",note=f"{len(hidden)} hidden worksheet(s) excluded from automatic processing: {', '.join(hidden)}. Confirm whether they contain active contract rates."))
+        return _finalize(extraction)
     finally:
         shutil.rmtree(conv_dir, ignore_errors=True)
 
@@ -143,6 +150,10 @@ def _clean_supplements(extraction: ContractExtraction) -> None:
     drop_undated_copies(extraction)
 
 
+def _quota_exhausted(exc):
+    return any(token in str(exc).lower() for token in ("insufficient_quota", "credit_balance_exhausted", "credit balance"))
+
+
 def _orchestrate(
     file_path: Path,
     *,
@@ -185,7 +196,7 @@ def _orchestrate(
             )
         except Exception as e:  # noqa: BLE001
             logger.warning(
-                "outline pass failed (%s); falling back to single-shot", e
+                "outline pass failed (%s); falling back to single-shot", type(e).__name__
             )
             outline = None
 
@@ -215,19 +226,28 @@ def _orchestrate(
                     if extraction.hotels else ""
                 )
             )
-            extraction = _retry_until_rates_filled(
-                client, file_block, file_path, focus_name,
-                options, extraction,
-            )
+            reconstructed = reconcile_rate_tables(extraction, whole_view)
+            if not reconstructed:
+                extraction = _retry_until_rates_filled(
+                    client, file_block, file_path, focus_name, options, extraction,
+                )
             extraction = _verify_and_retry_supplements(
                 client, file_block, file_path, focus_name,
                 options, extraction,
             )
             _clean_supplements(extraction)
-            _retry_unverified_rate_sources(client, file_block, file_path.name, options, extraction, whole_view)
+            if not reconstructed:
+                _retry_unverified_rate_sources(client, file_block, file_path.name, options, extraction, whole_view)
             add_grounding_notes(extraction, whole_view)
             add_source_evidence_notes(extraction, whole_view)
             return extraction
+        except Exception as exc:
+            if _quota_exhausted(exc):
+                draft = review_draft(file_path.name, whole_view)
+                if draft is not None:
+                    add_source_evidence_notes(draft, whole_view)
+                    return draft
+            raise
         finally:
             if whole_file_id is not None:
                 _try_delete(client, whole_file_id)
@@ -258,10 +278,10 @@ def _orchestrate(
                 try:
                     per_hotel_results.append(fut.result())
                 except Exception as e:  # noqa: BLE001
-                    errors.append(f"{hotel.name}: {type(e).__name__}: {e}")
+                    errors.append(f"{hotel.name}: {type(e).__name__}")
                     logger.warning(
                         "per-hotel extraction failed for %r: %s",
-                        hotel.name, e,
+                        hotel.name, type(e).__name__,
                     )
     finally:
         shutil.rmtree(sub_dir, ignore_errors=True)
@@ -274,9 +294,16 @@ def _orchestrate(
         )
         if whole_view is None and local_outline:
             whole_view = read_source(file_path)
-        extraction = extract_contract(
-            file_path, options=options, view=whole_view
-        )
+        try:
+            extraction = extract_contract(file_path, options=options, view=whole_view)
+        except Exception as exc:
+            if _quota_exhausted(exc):
+                draft = review_draft(file_path.name, whole_view)
+                if draft is not None:
+                    add_source_evidence_notes(draft, whole_view)
+                    return draft
+            raise
+        reconcile_rate_tables(extraction, whole_view)
         _clean_supplements(extraction)
         add_grounding_notes(extraction, whole_view)
         add_source_evidence_notes(extraction, whole_view)
@@ -287,6 +314,15 @@ def _orchestrate(
         len(per_hotel_results), len(outline.hotels),
     )
     merged = _aggregate(per_hotel_results, source_filename=file_path.name)
+    # On PDF splits, detect whole-document source matrices omitted by the outline.
+    if whole_view is not None and not any(h.previous_rates is not None for h in merged.hotels):
+        reconcile_rate_tables(merged, whole_view)
+    if ext == ".pdf" and whole_view is not None:
+        page_count = list_pdf_page_count(file_path)
+        covered = {p for item in outline.hotels for p in parse_page_hint(item.source_hint,page_count)}
+        missing = set(range(1,page_count+1)) - covered
+        if missing or whole_view.unread_pages:
+            merged.notes.append(ExtractionNote(category="Source ambiguity",note=f"Whole-document coverage incomplete: outline omitted pages {sorted(missing)}; reader unread pages {whole_view.unread_pages}."))
     for error in errors:
         # Keep the identity, not provider exception payloads that may include
         # private document contents or credentials.
@@ -346,14 +382,17 @@ def _extract_one_hotel(
             options=options,
             hotel_focus=hotel.name,
         )
-        extraction = _retry_until_rates_filled(
-            client, file_block, src_file, hotel.name, options, extraction
-        )
+        reconstructed = reconcile_rate_tables(extraction, view)
+        if not reconstructed:
+            extraction = _retry_until_rates_filled(
+                client, file_block, src_file, hotel.name, options, extraction
+            )
         extraction = _verify_and_retry_supplements(
             client, file_block, src_file, hotel.name, options, extraction
         )
         _clean_supplements(extraction)
-        _retry_unverified_rate_sources(client, file_block, src_file.name, options, extraction, view)
+        if not reconstructed:
+            _retry_unverified_rate_sources(client, file_block, src_file.name, options, extraction, view)
         add_grounding_notes(extraction, view)
         add_source_evidence_notes(extraction, view)
         return extraction
@@ -438,7 +477,7 @@ def _verify_and_retry_supplements(
     except Exception as e:  # noqa: BLE001
         logger.warning(
             "verifier pass failed for %r (%s); skipping verify step",
-            hotel_name, e,
+            hotel_name, type(e).__name__,
         )
         extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
                                               note='UNVERIFIED SOURCE: independent verifier failed; manual review required.'))
@@ -467,7 +506,7 @@ def _verify_and_retry_supplements(
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "verifier-driven retry failed for %r (%s)", hotel_name, e,
+            "verifier-driven retry failed for %r (%s)", hotel_name, type(e).__name__,
         )
         extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
                                               note='UNVERIFIED SOURCE: missing-supplement retry failed.'))
@@ -580,7 +619,7 @@ def _retry_until_rates_filled(
     # The missing-rate check counts room × season × meal plan, and skips a
     # hotel with no meal plan; villa sheets often name none.
     ensure_meal_plans(extraction)
-    _dedup_canonical(target)
+    _dedup_canonical(target, extraction.notes)
 
     for attempt in range(1, _MAX_RATE_RETRIES + 1):
         issues = validate_hotel(target)
@@ -608,12 +647,12 @@ def _retry_until_rates_filled(
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 "retry pass failed for %r (%s); keeping current extraction",
-                hotel_name, e,
+                hotel_name, type(e).__name__,
             )
             return extraction
 
         _merge_new_rates(target, patch, missing_triples)
-        _dedup_canonical(target)
+        _dedup_canonical(target, extraction.notes)
 
     return extraction
 
@@ -641,6 +680,9 @@ def _dedup_supplements(extraction: ContractExtraction) -> None:
             s.kind, s.charge_type, s.calculation_method,
             s.traveler_type, s.ordinal,
             s.age_min, s.age_max,
+            (s.rooms or "").strip().casefold(), (s.rate_plans or "").strip().casefold(),
+            s.min_stay, s.max_stay, s.cost_format,
+            tuple((r.start_date,r.end_date) for r in (s.additional_ranges or [])),
             cost,
             # Own dates identify the period; a season label on top of the
             # same dates is redundant (one copy often has it, one not).
@@ -677,7 +719,7 @@ def _dedup_supplements(extraction: ContractExtraction) -> None:
     extraction.supplements = unique
 
 
-def _dedup_canonical(hotel) -> None:
+def _dedup_canonical(hotel, notes=None) -> None:
     """Collapse LLM-emitted duplicate seasons and duplicate rate rows.
 
     Seasons are deduped by ``(label, start_date, end_date)`` — the LLM
@@ -764,7 +806,7 @@ def _dedup_canonical(hotel) -> None:
 
     def _filled_score(r) -> int:
         return sum(
-            1 for k in ("sgl", "dbl", "tpl", "qdp")
+            1 for k in ("sgl", "dbl", "tpl", "qdp", "unit_rate")
             if getattr(r, k, None) is not None
         )
 
@@ -772,6 +814,8 @@ def _dedup_canonical(hotel) -> None:
     for r in hotel.rates or []:
         key = (r.room_name, r.season_label, r.meal_code)
         existing = best_by_key.get(key)
+        if existing is not None and notes is not None and any(getattr(existing,f) is not None and getattr(r,f) is not None and getattr(existing,f)!=getattr(r,f) for f in ("sgl","dbl","tpl","qdp","unit_rate","extra_bed_adult","extra_bed_child")):
+            notes.append(ExtractionNote(category="Source ambiguity",hotel_name=hotel.metadata.name,note=f"Conflicting duplicate rate row {key}; inspect both source rows before import."))
         if existing is None or _filled_score(r) > _filled_score(existing):
             best_by_key[key] = r
     if len(best_by_key) != len(hotel.rates or []):
@@ -791,6 +835,7 @@ def _dedup_canonical(hotel) -> None:
         return (
             b.position, b.age_from, b.age_to,
             b.value_type, b.value,
+            tuple(sorted(b.applies_to_rooms or [])), b.conditions,
         )
 
     seen_band_keys = set()
@@ -866,7 +911,7 @@ def _merge_new_rates(
         for r in (target.rates or [])
         if any(
             getattr(r, k, None) is not None
-            for k in ("sgl", "dbl", "tpl", "qdp")
+            for k in ("sgl", "dbl", "tpl", "qdp", "unit_rate")
         )
     }
     added = 0
@@ -876,7 +921,7 @@ def _merge_new_rates(
             continue
         if not any(
             getattr(r, k, None) is not None
-            for k in ("sgl", "dbl", "tpl", "qdp")
+            for k in ("sgl", "dbl", "tpl", "qdp", "unit_rate")
         ):
             continue
         target.rates.append(r)
@@ -920,7 +965,7 @@ def _aggregate(
             for r in (h.rates or []):
                 if any(
                     getattr(r, k, None) is not None
-                    for k in ("sgl", "dbl", "tpl", "qdp")
+                    for k in ("sgl", "dbl", "tpl", "qdp", "unit_rate")
                 ):
                     weight += 1
         weight = max(weight, 1)
@@ -930,6 +975,8 @@ def _aggregate(
         for h in e.hotels:
             key = (h.metadata.name or "").strip().lower()
             if not key or key in seen_hotels:
+                if key in seen_hotels:
+                    notes.append(ExtractionNote(category="Source ambiguity",hotel_name=h.metadata.name,note="Duplicate property encountered in separate source sections; compare both source sections before import."))
                 continue
             seen_hotels[key] = h
         supplements.extend(e.supplements or [])

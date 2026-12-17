@@ -341,6 +341,8 @@ def read_excel(path: Path) -> SourceView:
                 parts.append(f"R{r}: " + " | ".join(cells))
         if notes:
             parts.append("Comments:\n" + "\n".join(notes))
+        if hidden_cols:
+            warnings.append(f"Sheet '{ws.title}': {len(hidden_cols)} hidden column(s) not read.")
         if skipped_rows:
             warnings.append(
                 f"Sheet '{ws.title}': {skipped_rows} hidden row(s) not read."

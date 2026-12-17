@@ -325,7 +325,7 @@ READER_MODE=azure
 AZURE_DOCUMENT_ENDPOINT=https://YOUR-RESOURCE.cognitiveservices.azure.com
 AZURE_DOCUMENT_KEY=YOUR-RESOURCE-KEY
 AZURE_DOCUMENT_TIMEOUT=180
-# Default false; enable in staging after checking the review workflow.
+# Default true; keep enabled for production.
 STRICT_SOURCE_VALIDATION=true
 # Optional one additional OpenAI pass for disputed occupancy prices only.
 SOURCE_EVIDENCE_RETRY=true
@@ -351,8 +351,7 @@ Strict mode withholds both import XLSX files while there is a `Source
 ambiguity` finding. The ZIP instead contains `REVIEW-REQUIRED.txt`, the
 review workbook and the canonical JSON. This is a conservative safety gate,
 not a claim of 100% accuracy or a complete manual approval UI. With strict
-mode off (default), the existing three-file export continues, including the
-review notes. Never treat warnings as a successful verified import. Some
+mode explicitly off, legacy unstructured exports may continue with review notes; structurally reconstructed or whole-unit drafts always remain review-only. Never treat warnings as a successful verified import. Some
 valid complex contracts will intentionally need review. Native table
 coordinates can be incomplete and Azure OCR itself can be wrong.
 
@@ -377,3 +376,43 @@ This live benchmark requires configured OpenAI and Azure credentials, and
 incurs provider charges. The Azure mode sends PDF/images to Azure; Excel
 remains native and is not billed to Azure by this reader. No live benchmark
 is implied by successful offline tests.
+
+
+### Source-first structural matrix reader
+
+The reader now re-enumerates base rates directly from source grid coordinates
+when a table has a supported structural pattern. No supplier or hotel name,
+filename, or fixed tariff values are used. The strategies cover dated
+room/occupancy grids, period-by-board rows with explicit occupancy, a
+separate period legend, and unit/bedroom-variant grids. Merged cells are
+interpreted by their actual row/column spans, explicit unavailable values
+are not zero prices, and disjoint periods are preserved separately.
+Conflicting/unknown layouts require review rather than inferred prices.
+
+Structural reconciliation replaces the model price matrix only on a unique
+room-set association; the original model rooms, seasons, and rates are saved
+in the review JSON. The matrix is independently re-enumerated and exact
+coordinates, values and source references are compared. Corrected matrices
+remain review-only while property identity, rate basis, currency, child
+policies, supplements and restrictions are not fully verified. Entire-unit
+prices (including bedroom variants) have a separate canonical field; the
+Moonstride occupancy templates are not used to silently convert those
+prices. A successful review bundle has a Base rate review worksheet with
+the original cell references. An exhausted AI credit balance can yield a
+locally reconstructed **review-only** draft when a unique matrix is found.
+
+Strict source validation defaults to enabled. Unread pages, hidden sheets,
+rows or columns, and unrecognized source matrix coverage are review
+findings. Exact source season dates are not silently shortened in strict
+mode. The generic strategies are deliberately conservative; no guarantee
+is made for arbitrary unseen contracts, OCR accuracy or prices embedded in
+free-form prose. A production release still requires blind, independently
+labeled tests across suppliers, explicit import mapping for whole-unit
+rates, and a human approval workflow for unresolved source findings.
+
+Offline synthetic layout tests:
+
+```sh
+cd backend
+pytest tests/test_rate_tables.py tests/test_source_evidence.py -q
+```

@@ -155,6 +155,7 @@ class RoomType(BaseModel):
     max_rollaways: Optional[int] = None
     max_cribs: Optional[int] = None
     max_children: Optional[int] = None
+    bedrooms: Optional[int] = Field(default=None, description="Explicit bedrooms in a bookable unit; never infer pax from this.")
 
 
 class DateRange(BaseModel):
@@ -211,6 +212,8 @@ class Rate(BaseModel):
     dbl: Optional[float] = Field(default=None, description="Double occupancy / Adult 2 rate.")
     tpl: Optional[float] = Field(default=None, description="Triple occupancy / Adult 3 rate.")
     qdp: Optional[float] = Field(default=None, description="Quad occupancy / Adult 4 rate.")
+    unit_rate: Optional[float] = Field(default=None, description="Literal entire-unit price with no occupancy price specified. Never convert to a pax price.")
+    unavailable: Optional[bool] = Field(default=None, description="True only for explicitly unavailable entire-unit rate cells (not a blank or zero).")
     extra_bed_adult: Optional[float] = Field(
         default=None,
         description=(
@@ -382,6 +385,10 @@ class HotelExtraction(BaseModel):
     meal_plans: List[MealPlanEntry]
     rates: List[Rate]
     child_policy: List[ChildAgeBand]
+    # Populated locally during structural reconciliation; never trusted from AI.
+    previous_rates: Optional[List[Rate]] = None
+    previous_seasons: Optional[List[Season]] = None
+    previous_rooms: Optional[List[RoomType]] = None
 
 
 class ContractExtraction(BaseModel):

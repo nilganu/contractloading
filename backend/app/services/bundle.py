@@ -35,7 +35,7 @@ def friendly_error(exc: BaseException) -> BundleError:
     if isinstance(exc, ValueError):
         return BundleError(str(exc), 400)
     msg = f"{type(exc).__name__}: {exc}"
-    if "insufficient_quota" in msg:
+    if any(token in msg.lower() for token in ("insufficient_quota", "credit_balance_exhausted", "credit balance")):
         return BundleError(
             "The OpenAI account is out of credit. Ask an admin to top it up.", 402
         )
@@ -73,7 +73,12 @@ def build_bundle(input_path: Path, original_name: str, out_dir: Path) -> Path:
                 502,
             )
         blockers = [n for n in extraction.notes if n.category == "Source ambiguity"]
-        if get_settings().strict_source_validation and blockers:
+        # Structural drafts and unit prices must never bypass the review gate,
+        # even when a legacy deployment has disabled strict validation.
+        mandatory_review = any(h.previous_rates is not None or h.metadata.name == "Unverified property identity"
+                               or any(r.unit_rate is not None or r.unavailable for r in h.rates)
+                               for h in extraction.hotels)
+        if mandatory_review or (get_settings().strict_source_validation and blockers):
             write_review_notes(extraction, notes_path)
             with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("REVIEW-REQUIRED.txt", (

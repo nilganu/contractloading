@@ -44,7 +44,7 @@ def _amounts(extraction: ContractExtraction) -> Iterable[Tuple[str, str, float]]
         hotel = h.metadata.name
         for r in h.rates:
             where = f"{r.room_name} / {r.season_label} / {r.meal_code}"
-            for fld in ("sgl", "dbl", "tpl", "qdp", "extra_bed_adult", "extra_bed_child"):
+            for fld in ("sgl", "dbl", "tpl", "qdp", "unit_rate", "extra_bed_adult", "extra_bed_child"):
                 v = getattr(r, fld, None)
                 if v is not None:
                     yield hotel, f"{where} {fld}", v
@@ -272,18 +272,31 @@ def source_evidence_issues(extraction: ContractExtraction, view: Optional[Source
         if view.unread_pages:
             issue(name, 'Source verification', f'unread page(s) {view.unread_pages}; prices on those pages require review')
         for warning in view.warnings:
-            if ('formula' in warning.lower() and 'no cached result' in warning.lower()) or 'azure layout failed' in warning.lower():
+            if warning.startswith('Hidden sheet') or 'hidden row(s) not read' in warning or 'hidden column(s) not read' in warning or ('formula' in warning.lower() and 'no cached result' in warning.lower()) or 'azure layout failed' in warning.lower():
                 issue(name, 'Source verification', warning)
+        from .rate_tables import matrix_audit, _room_key
+        verified, matrix_problems = matrix_audit(hotel, view)
+        for problem in matrix_problems:
+            issue(name, "Matrix verification", problem)
+        season_map = {s.label:s for s in hotel.seasons}
         for season in hotel.seasons:
             for why in _season_issues(hotel, season, view):
                 issue(name, 'Season verification', why)
         for r in hotel.rates:
-            for field in (*_OCCUPANCY, 'extra_bed_adult', 'extra_bed_child'):
+            if r.unavailable:
+                refs = {ref.cell_id for ref in (r.source_cells or []) if ref.field == 'unavailable'}
+                c = view.cells.get(next(iter(refs))) if len(refs) == 1 else None
+                if not c or c.cancelled or not re.search(r'(?i)\b(?:n/?a|unavailable|not available)\b', c.content):
+                    issue(name, r.room_name + ' / ' + r.season_label, 'unavailability is not explicitly supported by a source cell')
+            for field in (*_OCCUPANCY, 'unit_rate', 'extra_bed_adult', 'extra_bed_child'):
                 value = getattr(r, field)
                 if value is None:
                     continue
                 where = f'{r.room_name} / {r.season_label} / {r.meal_code} / {field}={value:g}'
-                why = rate_evidence_problem(hotel, r, field, view)
+                season = season_map.get(r.season_label)
+                if season and (_room_key(r.room_name), season.start_date, season.end_date, r.meal_code, field) in verified:
+                    continue
+                why = (_literal_cell(r, field, value, view)[1] or 'unit price basis and import mapping require review') if field == 'unit_rate' else rate_evidence_problem(hotel, r, field, view)
                 if why:
                     issue(name, where, why)
         for band in hotel.child_policy:
