@@ -619,3 +619,50 @@ def matrix_audit(hotel: HotelExtraction, view: Optional[SourceView]):
         if keys:
             discrepancies.append(f"{len(keys)} {category} source matrix coordinate(s): "+ "; ".join(str(k) for k in sorted(keys)[:10]))
     return valid,discrepancies
+
+
+def consolidate_shared_source(extraction: ContractExtraction, view: Optional[SourceView],
+                              *, identical_page_scope: bool) -> bool:
+    """Prevent repeated extraction of a single source matrix as several
+    properties when the outline workers all read the same pages.
+
+    This is a review-only source inventory, not a decision about property
+    identity. Unassociated model candidates remain intact in the audit JSON.
+    Distinct page scopes or more than one recognized matrix are not collapsed.
+    """
+    if not identical_page_scope or len(extraction.hotels)<2:
+        return False
+    codes={p.code for h in extraction.hotels for p in h.meal_plans}
+    matrices,problems=discover_matrices(view,next(iter(codes)) if len(codes)==1 else "UNSPECIFIED")
+    if len(matrices)!=1 or problems:
+        return False
+    m=matrices[0]
+    # A unit-variant matrix is a single priced inventory. When each subfile
+    # includes that same grid, a villa label may be hallucinated as a property.
+    if not any(room.bedrooms is not None for room in m.rooms.values()):
+        return False
+    verified=[]
+    for hotel in extraction.hotels:
+        coords,issues=matrix_audit(hotel,view)
+        if coords and not issues:
+            verified.append(hotel)
+    if len(verified)==1:
+        chosen=verified[0]
+    else:
+        # Without a proven matrix-bearing model hotel, use a neutral review
+        # grouping only if every source unit name independently matches an
+        # outlined candidate name. Never infer a property identity.
+        model_names={_base_room(h.metadata.name) for h in extraction.hotels}
+        if not {_base_room(room) for room in m.rooms}.issubset(model_names):
+            return False
+        draft=review_draft(extraction.source_filename,view)
+        if draft is None:
+            return False
+        chosen=draft.hotels[0]
+        extraction.notes.extend(draft.notes)
+    extraction.unassigned_hotels=[h for h in extraction.hotels if h is not chosen]
+    extraction.hotels=[chosen]
+    extraction.is_multi_hotel=False
+    extraction.notes.append(ExtractionNote(category="Source ambiguity",hotel_name=chosen.metadata.name,
+        note=f"All outline workers read identical source pages containing one bedroom-variant rate inventory. {len(extraction.unassigned_hotels)} other model property candidates retained in unassigned_hotels for review, not counted as independently priced properties. Confirm actual property structure, supplements and policies before import."))
+    return True

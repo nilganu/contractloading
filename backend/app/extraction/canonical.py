@@ -406,6 +406,7 @@ class ContractExtraction(BaseModel):
             "still work. Use [] when the contract has no supplements."
         )
     )
+    unassigned_hotels: Optional[List[HotelExtraction]] = Field(default=None, description="Locally retained model candidates not independently associated with a source rate matrix. Always null in AI output.")
     notes: List[ExtractionNote] = Field(
         description="Cancellation, payment, T&C and other notes. Use [] if none."
     )

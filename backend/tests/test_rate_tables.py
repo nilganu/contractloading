@@ -165,3 +165,21 @@ def test_reenumeration_detects_missing_extra_and_swapped_price_even_when_number_
     assert any("missing" in i for i in issues)
     assert any("extra" in i for i in issues)
     assert any("conflicting" in i for i in issues)
+
+
+def test_shared_page_villa_outline_does_not_duplicate_inventory():
+    from app.extraction.rate_tables import consolidate_shared_source
+    v=view([(0,0,"Villa",3,1),(0,1,"Bedrooms",3,1),(0,2,"01-Jan-26"),
+        (1,2,"31-Jan-26"),(2,2,"Winter"),(3,0,"Ocean House"),(3,1,"3"),(3,2,"$1500"),
+        (4,0,"Hill House"),(4,1,"4"),(4,2,"$2500")])
+    e=model(["Ocean House","Hill House"])
+    assert reconcile_rate_tables(e,v)
+    other=model(["Ocean House"]).hotels[0]
+    other.metadata.name="Ocean House"
+    e.hotels.append(other)
+    assert not consolidate_shared_source(e,v,identical_page_scope=False)
+    assert consolidate_shared_source(e,v,identical_page_scope=True)
+    assert len(e.hotels)==1
+    assert len(e.hotels[0].rates)==2
+    assert len(e.unassigned_hotels)==1
+    assert e.unassigned_hotels[0].rates[0].sgl==999

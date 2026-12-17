@@ -163,7 +163,7 @@ def _build_user_directive(
         base += retry_directive + " "
     base += ("Do not infer single or double prices from an entire-unit price; use unit_rate. "
              "Mark unavailable only when the source explicitly says unavailable. Do not infer bedrooms from occupancy. "
-             "Return null for previous_rates, previous_rooms and previous_seasons; these are populated locally. "
+             "Return null for previous_rates, previous_rooms, previous_seasons and unassigned_hotels; these are populated locally. "
              "Return the JSON object matching the enforced schema.")
     return base
 
@@ -215,6 +215,7 @@ def parse_extraction_with_file(
         )
     for hotel in parsed.hotels:
         hotel.previous_rates = hotel.previous_rooms = hotel.previous_seasons = None
+    parsed.unassigned_hotels = None
     parsed.source_filename = file_name
     return parsed
 

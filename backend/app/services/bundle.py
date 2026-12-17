@@ -75,7 +75,7 @@ def build_bundle(input_path: Path, original_name: str, out_dir: Path) -> Path:
         blockers = [n for n in extraction.notes if n.category == "Source ambiguity"]
         # Structural drafts and unit prices must never bypass the review gate,
         # even when a legacy deployment has disabled strict validation.
-        mandatory_review = any(h.previous_rates is not None or h.metadata.name == "Unverified property identity"
+        mandatory_review = bool(extraction.unassigned_hotels) or any(h.previous_rates is not None or h.metadata.name == "Unverified property identity"
                                or any(r.unit_rate is not None or r.unavailable for r in h.rates)
                                for h in extraction.hotels)
         if mandatory_review or (get_settings().strict_source_validation and blockers):

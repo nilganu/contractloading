@@ -50,7 +50,7 @@ from .cleanup import (
 )
 from .grounding import add_grounding_notes, add_source_evidence_notes, rate_evidence_problem
 from .reader import SourceView, read_source
-from .rate_tables import reconcile_rate_tables, review_draft
+from .rate_tables import reconcile_rate_tables, review_draft, consolidate_shared_source
 from .splitters import list_hidden_excel_sheets
 from .splitters import (
     convert_xls_to_xlsx,
@@ -319,7 +319,9 @@ def _orchestrate(
         reconcile_rate_tables(merged, whole_view)
     if ext == ".pdf" and whole_view is not None:
         page_count = list_pdf_page_count(file_path)
-        covered = {p for item in outline.hotels for p in parse_page_hint(item.source_hint,page_count)}
+        scopes = {tuple(parse_page_hint(item.source_hint,page_count)) for item in outline.hotels}
+        consolidate_shared_source(merged, whole_view, identical_page_scope=len(scopes)==1)
+        covered = {p for scope in scopes for p in scope}
         missing = set(range(1,page_count+1)) - covered
         if missing or whole_view.unread_pages:
             merged.notes.append(ExtractionNote(category="Source ambiguity",note=f"Whole-document coverage incomplete: outline omitted pages {sorted(missing)}; reader unread pages {whole_view.unread_pages}."))
