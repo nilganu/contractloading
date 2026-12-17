@@ -35,3 +35,7 @@ backend/storage/exports/*
 # Eval outputs
 backend/eval/reports/
 backend/eval/cases/*/draft.json
+
+# Supplier contracts used as benchmark inputs stay out of git;
+# expected.json (the checked answer) is committed.
+backend/eval/cases/*/input.*

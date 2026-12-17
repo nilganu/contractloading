@@ -59,6 +59,11 @@ def main() -> None:
     ap.add_argument("--draft", metavar="CASE", help="write cases/CASE/draft.json")
     ap.add_argument("--modes", nargs="+", default=["parsed"], choices=["parsed", "raw"])
     ap.add_argument("--cases", nargs="*", help="limit to these case names")
+    ap.add_argument(
+        "--min-rates", type=float, default=None,
+        help="exit with an error if any case scores below this share of rate "
+             "cells right (e.g. 0.98), or has invented cells; use before deploying",
+    )
     args = ap.parse_args()
 
     if args.draft:
@@ -85,6 +90,10 @@ def main() -> None:
         for mode in args.modes:
             try:
                 got, secs = _run(case, mode)
+                REPORTS.mkdir(exist_ok=True)
+                (REPORTS / f"{case.name}-{mode}-output.json").write_text(
+                    got.model_dump_json(indent=1), encoding="utf-8"
+                )
                 s = score(got, expected)
                 s["seconds"] = round(secs, 1)
             except Exception as e:  # noqa: BLE001
@@ -100,10 +109,19 @@ def main() -> None:
                 )
             )
 
+    failed = []
+    if args.min_rates is not None:
+        for name, modes in report["cases"].items():
+            for mode, s in modes.items():
+                if "error" in s or s["rate_cells"] < args.min_rates or s["extra_cells"]:
+                    failed.append(f"{name} ({mode})")
+
     REPORTS.mkdir(exist_ok=True)
     out = REPORTS / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     print(f"report: {out}")
+    if failed:
+        raise SystemExit("below the bar: " + ", ".join(failed))
 
 
 if __name__ == "__main__":

@@ -90,6 +90,9 @@ def add_grounding_notes(
         ))
     else:
         misses = ungrounded_amounts(extraction, view)
+        # The other direction: contract prices the result never used.
+        from .checks import coverage_notes
+        coverage_notes(extraction, view)
     by_hotel: dict = {}
     for hotel, where, v in misses:
         by_hotel.setdefault(hotel, []).append(f"{where} = {v:g}")

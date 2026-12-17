@@ -85,12 +85,22 @@ def score(got: ContractExtraction, expected: ContractExtraction) -> Dict[str, An
     )
     extra = [k for k in g_cells if k not in e_cells]
 
-    g_supp = {(_n(s.hotel_name), _n(s.name)): s for s in got.supplements or []}
-    supp_hit = sum(
-        1 for s in expected.supplements or []
-        if (k := (_n(s.hotel_name), _n(s.name))) in g_supp
-        and _eq(g_supp[k].supplier_cost, s.supplier_cost)
-    )
+    # A supplement counts as found when the same hotel has one with the
+    # same cost and either the same name or the same kind: names are
+    # reworded freely ("Service Charge" / "10% service charge").
+    g_supps = list(got.supplements or [])
+    used: set = set()
+    supp_hit = 0
+    for s in expected.supplements or []:
+        for i, g in enumerate(g_supps):
+            if i in used or _n(g.hotel_name) != _n(s.hotel_name):
+                continue
+            if not _eq(g.supplier_cost, s.supplier_cost):
+                continue
+            if _n(g.name) == _n(s.name) or g.kind == s.kind:
+                used.add(i)
+                supp_hit += 1
+                break
     supp_tot = len(expected.supplements or [])
 
     return {
@@ -106,6 +116,9 @@ def score(got: ContractExtraction, expected: ContractExtraction) -> Dict[str, An
             "rate_cells_correct": cell_hit,
             "supplements_expected": supp_tot,
         },
+        "extra_cells_sample": [
+            {"key": list(map(str, k)), "got": g_cells[k]} for k in sorted(extra)[:20]
+        ],
         "wrong_cells_sample": [
             {"key": list(map(str, k)), "expected": v, "got": g} for k, v, g in wrong[:20]
         ],

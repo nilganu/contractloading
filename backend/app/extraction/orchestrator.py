@@ -48,6 +48,7 @@ from .cleanup import (
     flag_overlapping_seasons,
     tidy_extraction,
 )
+from .checks import fill_shared_taxes, rule_notes
 from .grounding import add_grounding_notes
 from .reader import SourceView, read_source
 from .splitters import (
@@ -116,7 +117,9 @@ def _finalize(extraction: ContractExtraction) -> ContractExtraction:
     note for seasons that still overlap."""
     tidy_extraction(extraction)
     _clean_supplements(extraction)
+    fill_shared_taxes(extraction)
     flag_overlapping_seasons(extraction)
+    rule_notes(extraction)
     return extraction
 
 

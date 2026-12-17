@@ -339,9 +339,15 @@ _converter_lock = threading.Lock()
 # table pasted in as an image, as in the Acrotel contract).
 _OCR_MIN_CHARS = 100
 _OCR_IMAGE_COVER = 0.15
+# A page whose text holds at least this many numbers has a real text table.
+_OCR_MIN_NUMBERS = 30
 
 
 def docling_available() -> bool:
+    from ..config import get_settings
+
+    if not get_settings().use_docling:
+        return False
     try:
         import docling  # noqa: F401
     except Exception:  # noqa: BLE001
@@ -366,7 +372,11 @@ def pdf_visual_pages(path: Path) -> List[int]:
                 w = min(im["x1"], page.width) - max(im["x0"], 0)
                 h = min(im["bottom"], page.height) - max(im["top"], 0)
                 covered += max(0.0, w) * max(0.0, h)
-            if covered / area >= _OCR_IMAGE_COVER:
+            # A big picture only hides the prices when the text itself has
+            # few numbers; a logo or amenities graphic beside a real text
+            # table does not.
+            if (covered / area >= _OCR_IMAGE_COVER
+                    and len(numbers_in_text(page.extract_text() or "")) < _OCR_MIN_NUMBERS):
                 out.append(i)
     return out
 

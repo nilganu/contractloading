@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # with the file; "raw": send the file only (pre-Nov-2026 behaviour,
     # kept for A/B comparison in eval/run_eval.py).
     reader_mode: str = Field(default="parsed", alias="READER_MODE")
+    # Off: read with the light readers only, exactly as on a server without
+    # Docling (Render). Used to benchmark the live reading path locally.
+    use_docling: bool = Field(default=True, alias="USE_DOCLING")
 
     database_url: str = Field(default="sqlite:///./hotel.db", alias="DATABASE_URL")
     storage_dir: str = Field(default="./storage", alias="STORAGE_DIR")
