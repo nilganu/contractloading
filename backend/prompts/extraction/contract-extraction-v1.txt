@@ -13,72 +13,12 @@ GENERAL RULES
 - **Hotel Name** is the overall property/resort name (e.g. "LUX* South
   Ari Atoll", "Atrium Prestige"). It is NEVER a single villa / room /
   pavilion category and NEVER a sheet title that's actually a room name.
-- **Hotel metadata — DEFAULT TO POPULATING, not to null.** The
-  hotels in these contracts are almost always well-known branded
-  properties — Egyptian Red-Sea chains (Charmillion, Mövenpick,
-  Renaissance, LIDO, Naama Bay, Pyramisa, Barceló, Jaz, Jolie Ville,
-  Gravity, Desert Rose, Double Tree by Hilton), Greek chains
-  (Acrotel, Atrium, Aldemar, LUX, Mitsis), Maldives resorts, etc.
-  Your training data covers them. You SHOULD fill the contact
-  details for these properties — leaving the fields null is a
-  quality miss, not a safe default.
-
-  When the contract doesn't list the street address, phone, email,
-  website, or geo-coordinates, populate them from what you know
-  about the property:
-  - `address_line_1`: the street address (e.g.
-    `"Sharm El Sheikh, Naama Bay"`).
-  - `address_line_2`/`address_line_3`/`address_line_4`: only when a
-    multi-line address is widely-published; otherwise leave null.
-  - `postal_code`: ZIP / postal code when known.
-  - `phone`: main reception number in international format.
-  - `email`: main reservations / info email.
-  - `website`: official property URL (https://...).
-  - `latitude` / `longitude`: decimal degrees (5-6 decimal places).
-    POPULATE these for any branded / well-known property — the
-    coordinates of major resort hotels (Mövenpick, Marriott, Hilton,
-    Renaissance, Barceló, Charmillion, Pyramisa, Naama Bay, LIDO, Lux,
-    Atrium, etc.) are widely published and reliable to within ~0.001°.
-    Look up the property's address in your training data and emit the
-    matching lat/long. Only fall back to `null` for genuinely obscure
-    properties where you have no reliable source. Egypt Red-Sea
-    resorts cluster around 27–28° N, 33–34° E; pick the property's
-    actual point, not a city centroid.
-  Use canonical / official channels (the brand's own site, not a
-  third-party booking aggregator). The threshold for "null" is high —
-  only leave a field null when the property is genuinely obscure
-  AND you have no confident value. If the hotel name is recognisable
-  from any branded chain or any Egypt / Greece / Mediterranean
-  resort cluster, you should fill it. The contract's own values,
-  when present, always win over your knowledge.
-
-  **Self-check before returning.** For each `HotelMetadata`, after
-  populating: did `address_line_1`, `phone`, `email`, `website`,
-  `latitude`, and `longitude` all end up populated for a property
-  that's plausibly branded? If you left some null without a real
-  reason, go back and fill them. This is the most common audit catch.
-
-  **MARK AI-FILLED VALUES (internal signal).** Any metadata value you
-  populate from your training knowledge (NOT from the contract itself)
-  MUST be prefixed with the literal string `[AI] ` (uppercase, square
-  brackets, single trailing space). This prefix is an INTERNAL signal
-  to the downstream pipeline — the mapper strips it from the visible
-  value and renders the cell in a distinct font colour so reviewers
-  can tell at a glance which fields came from the model vs. from the
-  contract. Examples (what you EMIT in JSON):
-  - `address_line_1: "[AI] Naama Bay, Sharm El Sheikh"`
-  - `phone:          "[AI] +20 69 360 0100"`
-  - `email:          "[AI] info@example-resort.com"`
-  - `website:        "[AI] https://www.example-resort.com"`
-  Reviewers will SEE in Excel:
-  - Address Line 1: `Naama Bay, Sharm El Sheikh` (rendered in italic blue)
-  - Phone Number: `+20 69 360 0100` (rendered in italic blue)
-  Skip the prefix rule for `latitude`/`longitude` — emit `null` when
-  uncertain, the actual decimal when confident; numeric fields can't
-  carry a string prefix.
-  Do NOT prefix values that came directly from the contract. Do NOT
-  prefix `name` or `country_code` or fields that were always going to
-  come from the contract/outline.
+- **Hotel metadata — contract evidence only.** Extract contact information,
+  address, website, coordinates and other metadata only when the contract
+  states them. If not present, use null; never generate missing contact
+  information or approximate coordinates from memory. User-provided defaults
+  are hints, not proof of a contract fact. Separate independently sourced
+  hotel enrichment from contract extraction and review it before importing.
 - **Room types include** any bookable accommodation unit, not only
   "rooms": Villa, Pavilion, Bungalow, Suite, Studio, Chalet, Tent, Cabana,
   Residence, Lodge, etc. Capture every distinct unit the contract prices.
@@ -547,3 +487,22 @@ WHAT TO RETURN
 A single JSON object matching the `ContractExtraction` schema exactly.
 Required keys are all present, including `supplements: []` and
 `notes: []` when the contract has none.
+
+SOURCE-CELL PROVENANCE (when addressed cells are provided):
+- For each literal numeric field in a rate, supplement or child band, return
+  source_cells with {field, cell_id}. Quote only an exact ID supplied by the
+  addressed reader (Excel: exact Sheet title!A1; PDF: P1:T1:R1:C1).
+- The source cell must belong to that exact property, room/bedroom count,
+  season, occupancy and meal plan. Preserve merged ranges; a merged cell
+  may support each combination directly covered by its row/column span.
+- Do not invent an ID or use another occurrence of an equal number. If the
+  source is missing, ambiguous, cancelled, derived, or unaddressed, use null
+  for the provenance and explain the calculation/uncertainty in review notes.
+- NA, unavailable, and blank are not zero or complimentary. Never invent
+  missing dates, currencies, amounts, rates, or policies. A zero must be
+  explicitly documented as free/complimentary or as a numeric zero.
+
+- For every season cite the original cells for start_date, end_date, min_stay
+  and release_period. For multiple disjoint date ranges use field names
+  additional_ranges.0.start_date, additional_ranges.0.end_date, etc. Cite
+  the same merged cell for both boundaries only when it contains both dates.

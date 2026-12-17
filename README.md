@@ -64,7 +64,7 @@ frontend/               React + Vite + TS review UI
     types/              shared TS types mirroring backend
   package.json
   vite.config.ts
-fixtures/               Sample contracts (place your Volonline file here)
+fixtures/               Local sample contracts (do not commit supplier documents)
 exports_samples/        Reference / generated XLSX exports
 ```
 
@@ -157,7 +157,7 @@ npm test
 
 ## Generalization features
 
-This isn't a one-off Acrotel extractor. The pipeline has five guarantees
+The pipeline is designed for different document layouts and has five features
 that make it work across varied contracts:
 
 ### 1. PDF strategy router ([backend/app/services/pdf_strategy.py](backend/app/services/pdf_strategy.py))
@@ -306,3 +306,185 @@ Live OpenAI calls; costs the same as a normal extraction per case and mode.
 - Side-by-side source preview alignment: click a cell, show its source
   bbox highlighted on the rendered PDF page.
 - Diff view between raw LLM output and edited result for audit trails.
+
+
+## Source-grounded reader and review-only protection (opt-in rollout)
+
+The existing Python/FastAPI and React architecture remains unchanged. Excel
+uses its original visible cell grid; native PDF table cells now get stable
+page/table/row/column IDs and bounding boxes. Azure Document Intelligence
+Layout v4 (`2024-11-30`) is an optional alternate reader for PDF and image
+inputs. Its row/column spans and polygons are retained, and pages are
+scoped to the hotel where the existing splitter can identify them.
+
+Configure `backend/.env`:
+
+```dotenv
+# parsed = local reader; raw = existing raw-only route; azure = opt-in cloud layout
+READER_MODE=azure
+AZURE_DOCUMENT_ENDPOINT=https://YOUR-RESOURCE.cognitiveservices.azure.com
+AZURE_DOCUMENT_KEY=YOUR-RESOURCE-KEY
+AZURE_DOCUMENT_TIMEOUT=180
+# Default true; keep enabled for production.
+STRICT_SOURCE_VALIDATION=true
+# Optional one additional OpenAI pass for disputed occupancy prices only.
+SOURCE_EVIDENCE_RETRY=true
+```
+
+Never commit resource credentials or confidential contract fixtures. Azure
+is used only if explicitly selected. Before enabling it, obtain approval
+for supplier document processing in your Azure region and configure data
+retention/security according to your requirements.
+
+The canonical response includes optional `source_cells` claims. Hotel metadata absent from the contract is left null rather than guessed; use a separately verified enrichment source if needed. The
+backend validates exact active cell literals and the room/season/occupancy
+context rather than accepting the same amount anywhere in a file. Exact
+season dates require unambiguous dated source cells. Locale-ambiguous
+amounts, cancelled cells, missing formula caches, unsupported or derived
+amounts, incomplete hotels, verifier findings and unread pages produce
+review notes. Child and supplement amounts remain review-required because
+cell-level value equality does not prove every age/date/room/charge rule.
+When the optional retry is enabled, only the disputed occupancy fields are
+replaced and only when the replacement passes the independent check.
+
+Strict mode withholds both import XLSX files while there is a `Source
+ambiguity` finding. The ZIP instead contains `REVIEW-REQUIRED.txt`, the
+review workbook and the canonical JSON. This is a conservative safety gate,
+not a claim of 100% accuracy or a complete manual approval UI. With strict
+mode explicitly off, legacy unstructured exports may continue with review notes; structurally reconstructed or whole-unit drafts always remain review-only. Never treat warnings as a successful verified import. Some
+valid complex contracts will intentionally need review. Native table
+coordinates can be incomplete and Azure OCR itself can be wrong.
+
+Run the new offline regressions (no API keys):
+
+```sh
+cd backend
+python -m unittest tests.test_source_evidence -v
+pytest -q
+```
+
+For the live accuracy evaluation, use locally maintained, human-verified
+`backend/eval/cases/<case>/expected.json` and the corresponding input;
+compare against the same contracts and score each cell and missing/extra
+records, not just the numeric values present in any position.
+
+```sh
+python -m eval.run_eval --modes parsed raw azure
+```
+
+This live benchmark requires configured OpenAI and Azure credentials, and
+incurs provider charges. The Azure mode sends PDF/images to Azure; Excel
+remains native and is not billed to Azure by this reader. No live benchmark
+is implied by successful offline tests.
+
+
+### Source-first structural matrix reader
+
+The reader now re-enumerates base rates directly from source grid coordinates
+when a table has a supported structural pattern. No supplier or hotel name,
+filename, or fixed tariff values are used. The strategies cover dated
+room/occupancy grids, period-by-board rows with explicit occupancy, a
+separate period legend, and unit/bedroom-variant grids. Merged cells are
+interpreted by their actual row/column spans, explicit unavailable values
+are not zero prices, and disjoint periods are preserved separately.
+Conflicting/unknown layouts require review rather than inferred prices.
+
+Structural reconciliation replaces the model price matrix only on a unique
+room-set association; the original model rooms, seasons, and rates are saved
+in the review JSON. The matrix is independently re-enumerated and exact
+coordinates, values and source references are compared. Corrected matrices
+remain review-only while property identity, rate basis, currency, child
+policies, supplements and restrictions are not fully verified. Entire-unit
+prices (including bedroom variants) have a separate canonical field; the
+Moonstride occupancy templates are not used to silently convert those
+prices. A successful review bundle has a Base rate review worksheet with
+the original cell references. An exhausted AI credit balance can yield a
+locally reconstructed **review-only** draft when a unique matrix is found.
+
+Strict source validation defaults to enabled. Unread pages, hidden sheets,
+rows or columns, and unrecognized source matrix coverage are review
+findings. Exact source season dates are not silently shortened in strict
+mode. The generic strategies are deliberately conservative; no guarantee
+is made for arbitrary unseen contracts, OCR accuracy or prices embedded in
+free-form prose. A production release still requires blind, independently
+labeled tests across suppliers, explicit import mapping for whole-unit
+rates, and a human approval workflow for unresolved source findings.
+
+Offline synthetic layout tests:
+
+```sh
+cd backend
+pytest tests/test_rate_tables.py tests/test_source_evidence.py -q
+```
+
+### Human source review, local PDF recovery and quality benchmarks
+
+The canonical background upload workflow now attempts native PDF text and
+local Tesseract OCR on missing/unread Azure pages. Local recovery never
+fabricates table coordinates and is always a source-review finding. Install
+the Tesseract system executable and language packs on the backend host
+(e.g. tesseract-ocr and tesseract-ocr-eng on Debian/Ubuntu). PDF rendering
+uses the existing pdfplumber/PDFium dependency. Without the executable the
+native text fallback still works, but scans may remain unread. Limits:
+LOCAL_PAGE_FALLBACK=true, LOCAL_FALLBACK_MAX_PAGES=64,
+LOCAL_OCR_LANGUAGE=eng, LOCAL_OCR_TIMEOUT=20 (seconds per OCR page).
+The fallback does not measure OCR correctness or verify every table cell.
+
+The policy inventory preserves source excerpts and source references for
+child/infant pricing, special offers, mandatory/optional supplements,
+cancellation/no-show, payment/tax and booking restrictions. The independent
+verifier checks semantic scope, including age/dates/blackouts/charge basis.
+The excerpts are lexical candidates, not a guarantee of complete semantic
+extraction. Cancellation and free-form offer terms remain review data rather
+than being silently converted to rate rows.
+
+For a review-required background bundle:
+
+1. Configure a strong REVIEW_APPROVAL_KEY on the backend only; never
+   commit the key or expose it as a Vite environment variable. Access over
+   HTTPS. If unset, approval routes are disabled.
+2. Upload through the simple canonical bundle page. A withheld ZIP is still
+   downloadable. Open the review panel with the operator credential and
+   download the immutable original source (retained with the review job
+   under the existing retention policy).
+3. Correct individual fields or explicitly replace a record collection JSON
+   to add/remove rows. Review notes and policy excerpts are immutable.
+   Each change clears prior field confirmations (dependencies may have
+   changed), invalidates altered source-cell claims and increments revision.
+4. Compare selected fields against the source, enter the source location
+   and reasoning, and confirm. All fields, including null/empty values,
+   original findings and policy excerpts, must be confirmed. Concurrent
+   stale changes are rejected.
+5. After complete-source attestation, the server validates the canonical
+   mapping and writes a separate, immutable human-approved ZIP with
+   HUMAN-APPROVAL.json (revision, source/document hashes, actor, evidence and
+   correction audit). No export if required confirmations or structural
+   checks remain. Whole-unit pricing without an approved template mapping,
+   duplicate/orphan coordinates and unassigned property candidates remain
+   hard blockers. The original review ZIP remains unchanged.
+
+The shared operator credential is a deployment-level guard, not per-user
+authentication; reviewer names are self-declared. Integrate the application's
+SSO/RBAC and production audit/retention controls before multi-user deployment.
+The legacy JSON job export route is disallowed while strict validation is
+enabled; use the canonical upload/review path instead. Strict source validation
+defaults to true and is enabled in the deployment template.
+
+**Benchmark** (local only, does not request cloud credentials):
+
+    cd backend
+    pip install -r requirements.txt -r requirements-eval.txt
+    python -m eval.synthetic_suite --out /tmp/synthetic-contracts --count 40
+
+This creates original synthetic Excel/PDF and scan fixtures plus independent
+base-grid expectations, testing the local structured reader and policy-category
+candidate coverage. Scan/ambiguous inputs deliberately test abstention. Do not
+interpret the result as live Azure/OpenAI or unseen real supplier accuracy.
+For independently human-labeled complete contracts, run
+python -m eval.run_eval --case-dir /private/holdout --modes azure.
+Each directory must contain one input file and human-verified expected.json.
+Metrics include exact business-field precision, recall, completeness,
+wrong/missing/extra fields, actual automatic export rate and false automatic
+approvals. Synthetic base references (expected-base.json) are not full-contract
+truth and must not be fed into the full scorer as such.
+Private fixtures and outputs are excluded from Git.

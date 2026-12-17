@@ -155,11 +155,18 @@ class RoomType(BaseModel):
     max_rollaways: Optional[int] = None
     max_cribs: Optional[int] = None
     max_children: Optional[int] = None
+    bedrooms: Optional[int] = Field(default=None, description="Explicit bedrooms in a bookable unit; never infer pax from this.")
 
 
 class DateRange(BaseModel):
     start_date: str = Field(description="ISO 'YYYY-MM-DD'.")
     end_date: str = Field(description="ISO 'YYYY-MM-DD'.")
+
+
+class AmountSource(BaseModel):
+    """One claimed link to an addressed literal source value, verified locally."""
+    field: str = Field(description="Exact field name, e.g. dbl, supplier_cost, start_date, or additional_ranges.0.end_date.")
+    cell_id: str = Field(description="Exact sheet!cell or PDF table cell ID supplied by the reader.")
 
 
 class Season(BaseModel):
@@ -182,6 +189,7 @@ class Season(BaseModel):
         default=None,
         description="Days before arrival when allotment is released back to the hotel.",
     )
+    source_cells: Optional[List[AmountSource]] = None
 
 
 class MealPlanEntry(BaseModel):
@@ -204,6 +212,8 @@ class Rate(BaseModel):
     dbl: Optional[float] = Field(default=None, description="Double occupancy / Adult 2 rate.")
     tpl: Optional[float] = Field(default=None, description="Triple occupancy / Adult 3 rate.")
     qdp: Optional[float] = Field(default=None, description="Quad occupancy / Adult 4 rate.")
+    unit_rate: Optional[float] = Field(default=None, description="Literal entire-unit price with no occupancy price specified. Never convert to a pax price.")
+    unavailable: Optional[bool] = Field(default=None, description="True only for explicitly unavailable entire-unit rate cells (not a blank or zero).")
     extra_bed_adult: Optional[float] = Field(
         default=None,
         description=(
@@ -225,6 +235,7 @@ class Rate(BaseModel):
     extra_bed_child_kind: Optional[
         Literal["amount", "discount_percentage"]
     ] = None
+    source_cells: Optional[List[AmountSource]] = None
 
 
 class ChildAgeBand(BaseModel):
@@ -244,6 +255,7 @@ class ChildAgeBand(BaseModel):
         default=None,
         description="For discount_percentage value=50 means 50% off. amount in hotel currency.",
     )
+    source_cells: Optional[List[AmountSource]] = None
     conditions: Optional[str] = None
     applies_to_rooms: Optional[List[str]] = Field(
         default=None,
@@ -328,6 +340,7 @@ class Supplement(BaseModel):
     age_max: Optional[float] = None
     supplier_cost: Optional[float] = None
     customer_price: Optional[float] = None
+    source_cells: Optional[List[AmountSource]] = None
     cost_format: Literal["amount", "percentage"] = Field(
         default="amount",
         description=(
@@ -365,6 +378,13 @@ class ExtractionNote(BaseModel):
     hotel_name: Optional[str] = None
 
 
+class PolicyClause(BaseModel):
+    """Local verbatim policy candidate; never a calculated charge."""
+    category: Literal["Cancellation", "Child pricing", "Special offer", "Supplement", "Payment and tax", "Booking restrictions"]
+    source_ref: str
+    quote: str
+
+
 class HotelExtraction(BaseModel):
     metadata: HotelMetadata
     rooms: List[RoomType]
@@ -372,6 +392,10 @@ class HotelExtraction(BaseModel):
     meal_plans: List[MealPlanEntry]
     rates: List[Rate]
     child_policy: List[ChildAgeBand]
+    # Populated locally during structural reconciliation; never trusted from AI.
+    previous_rates: Optional[List[Rate]] = None
+    previous_seasons: Optional[List[Season]] = None
+    previous_rooms: Optional[List[RoomType]] = None
 
 
 class ContractExtraction(BaseModel):
@@ -389,6 +413,8 @@ class ContractExtraction(BaseModel):
             "still work. Use [] when the contract has no supplements."
         )
     )
+    policy_clauses: Optional[List[PolicyClause]] = Field(default=None, description="Locally discovered policy excerpts. Always null in AI output.")
+    unassigned_hotels: Optional[List[HotelExtraction]] = Field(default=None, description="Locally retained model candidates not independently associated with a source rate matrix. Always null in AI output.")
     notes: List[ExtractionNote] = Field(
         description="Cancellation, payment, T&C and other notes. Use [] if none."
     )

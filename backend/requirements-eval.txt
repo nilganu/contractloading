@@ -1,0 +1,2 @@
+# Optional synthetic PDF generator. Not needed at runtime.
+reportlab==4.4.10

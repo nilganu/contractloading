@@ -161,7 +161,10 @@ def _build_user_directive(
         )
     if retry_directive:
         base += retry_directive + " "
-    base += "Return the JSON object matching the enforced schema."
+    base += ("Do not infer single or double prices from an entire-unit price; use unit_rate. "
+             "Mark unavailable only when the source explicitly says unavailable. Do not infer bedrooms from occupancy. "
+             "Return null for previous_rates, previous_rooms, previous_seasons, policy_clauses and unassigned_hotels; these are populated locally. "
+             "Return the JSON object matching the enforced schema.")
     return base
 
 
@@ -210,6 +213,10 @@ def parse_extraction_with_file(
             "Model did not return a parseable ContractExtraction. "
             f"Raw output (first 300 chars): {(response.output_text or '')[:300]!r}"
         )
+    for hotel in parsed.hotels:
+        hotel.previous_rates = hotel.previous_rooms = hotel.previous_seasons = None
+    parsed.unassigned_hotels = None
+    parsed.policy_clauses = None
     parsed.source_filename = file_name
     return parsed
 

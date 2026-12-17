@@ -29,6 +29,12 @@ services:
         value: v3-mini
       - key: PARSER_VERSION
         value: v1
+      - key: STRICT_SOURCE_VALIDATION
+        value: "true"
+      - key: LOCAL_PAGE_FALLBACK
+        value: "true"
+      - key: REVIEW_APPROVAL_KEY
+        sync: false
       - key: CHILD_COLUMN_MODE
         value: dynamic_review
       - key: PRESERVE_CHILD_POSITIONS

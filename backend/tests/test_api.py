@@ -1,6 +1,8 @@
 """API smoke tests using FastAPI TestClient."""
 from __future__ import annotations
 
+import pytest
+
 import time
 from pathlib import Path
 
@@ -62,7 +64,7 @@ def test_template_endpoint() -> None:
     assert "SUPP-AI-CHILD" in body["fixedSupplementHeaders"]
 
 
-def test_export_blocked_by_errors(sample_xlsx: Path) -> None:
+def test_export_blocked_by_errors(sample_xlsx: Path, lenient) -> None:
     init_db()
     client = TestClient(app)
     with open(sample_xlsx, "rb") as fh:
@@ -85,7 +87,7 @@ def test_export_blocked_by_errors(sample_xlsx: Path) -> None:
     assert r.status_code == 422
 
 
-def test_patch_result_clears_errors_and_allows_export(sample_xlsx: Path, tmp_path: Path) -> None:
+def test_patch_result_clears_errors_and_allows_export(sample_xlsx: Path, tmp_path: Path, lenient) -> None:
     init_db()
     client = TestClient(app)
     with open(sample_xlsx, "rb") as fh:
@@ -119,3 +121,15 @@ def test_patch_result_clears_errors_and_allows_export(sample_xlsx: Path, tmp_pat
     out = tmp_path / "out.xlsx"
     out.write_bytes(export.content)
     assert out.stat().st_size > 0
+
+
+
+@pytest.fixture
+def lenient(monkeypatch):
+    """For tests of the non-strict path (STRICT_SOURCE_VALIDATION=false)."""
+    from app.config import get_settings
+    monkeypatch.setenv("STRICT_SOURCE_VALIDATION", "false")
+    get_settings.cache_clear()
+    yield
+    monkeypatch.delenv("STRICT_SOURCE_VALIDATION")
+    get_settings.cache_clear()

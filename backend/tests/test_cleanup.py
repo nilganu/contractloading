@@ -1,6 +1,8 @@
 """General post-extraction clean-up (cleanup.py + orchestrator._finalize)."""
 from __future__ import annotations
 
+import pytest
+
 from app.extraction.canonical import (
     ContractExtraction, DateRange, ExtractionNote, HotelExtraction,
     HotelMetadata, MealPlanEntry, Rate, RoomType, Season, Supplement,
@@ -244,7 +246,7 @@ def test_meal_code_used_by_rates_becomes_the_meal_plan() -> None:
     assert len(map_extraction(x).hotel_rows) == 1
 
 
-def test_back_to_back_seasons_end_the_day_before() -> None:
+def test_back_to_back_seasons_end_the_day_before(lenient) -> None:
     seasons = [
         Season(label="Winter", start_date="2025-01-07", end_date="2025-02-15"),
         Season(label="Presidents", start_date="2025-02-15", end_date="2025-02-22"),
@@ -267,3 +269,15 @@ def test_duplicate_room_names_kept_once_with_a_note() -> None:
     assert len(x.hotels[0].rooms) == 1
     assert len(map_extraction(x).hotel_rows) == 1
     assert any("same name" in n.note for n in x.notes)
+
+
+
+@pytest.fixture
+def lenient(monkeypatch):
+    """For tests of the non-strict path (STRICT_SOURCE_VALIDATION=false)."""
+    from app.config import get_settings
+    monkeypatch.setenv("STRICT_SOURCE_VALIDATION", "false")
+    get_settings.cache_clear()
+    yield
+    monkeypatch.delenv("STRICT_SOURCE_VALIDATION")
+    get_settings.cache_clear()

@@ -8,10 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 
@@ -23,7 +23,7 @@ from ..schemas.models import (
     FIXED_SUPP_HEADERS,
     STRICT_TEMPLATE_CHILD_COLUMNS,
 )
-from ..services import bundle_jobs
+from ..services import bundle_jobs, contract_review
 from ..services import jobs as job_service
 from ..services.bundle import build_bundle, bundle_download_name, friendly_error
 from ..services.moonstride_templates import TEMPLATES as MOONSTRIDE_TEMPLATES
@@ -87,6 +87,73 @@ def download_bundle_job(job_id: str) -> FileResponse:
     return FileResponse(
         path, filename=bundle_download_name(original), media_type="application/zip"
     )
+
+
+def require_reviewer(x_review_key: str = Header(default="")) -> None:
+    import hmac
+    key = get_settings().review_approval_key
+    if not key:
+        raise HTTPException(503, "Review approval is not configured. Set REVIEW_APPROVAL_KEY on the server.")
+    if not hmac.compare_digest(x_review_key.encode(), key.encode()):
+        raise HTTPException(403, "Reviewer credential required.")
+
+
+class ReviewChange(BaseModel):
+    revision: int
+    reviewer: str = Field(min_length=1, max_length=120)
+    path: str = Field(min_length=1, max_length=1000)
+    value: Any
+    reason: str = Field(min_length=5, max_length=3000)
+
+
+class ReviewConfirm(BaseModel):
+    revision: int
+    reviewer: str = Field(min_length=1, max_length=120)
+    paths: List[str] = Field(min_length=1, max_length=1000)
+    evidence: str = Field(min_length=5, max_length=3000)
+
+
+class ReviewRelease(BaseModel):
+    revision: int
+    reviewer: str = Field(min_length=1, max_length=120)
+    attestation: str
+
+
+@router.get("/bundle-jobs/{job_id}/review", dependencies=[Depends(require_reviewer)])
+def get_contract_review(job_id: str, db: Session = Depends(get_session)):
+    _, state = contract_review.state(db, job_id)
+    return contract_review.public(state)
+
+
+@router.get("/bundle-jobs/{job_id}/review/source", dependencies=[Depends(require_reviewer)])
+def get_review_source(job_id: str, db: Session = Depends(get_session)):
+    job, _ = contract_review.state(db, job_id)
+    return FileResponse(job.upload_path, filename=job.file_name, media_type="application/octet-stream",
+                        headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+
+
+@router.patch("/bundle-jobs/{job_id}/review", dependencies=[Depends(require_reviewer)])
+def update_review(job_id: str, payload: ReviewChange, db: Session = Depends(get_session)):
+    return contract_review.change(db,job_id,payload.revision,payload.reviewer,payload.path,payload.value,payload.reason)
+
+
+@router.post("/bundle-jobs/{job_id}/review/confirm", dependencies=[Depends(require_reviewer)])
+def confirm_review(job_id: str, payload: ReviewConfirm, db: Session = Depends(get_session)):
+    return contract_review.confirm(db,job_id,payload.revision,payload.reviewer,payload.paths,payload.evidence)
+
+
+@router.post("/bundle-jobs/{job_id}/review/release", dependencies=[Depends(require_reviewer)])
+def release_review(job_id: str, payload: ReviewRelease, db: Session = Depends(get_session)):
+    return contract_review.release(db,job_id,payload.revision,payload.reviewer,payload.attestation)
+
+
+@router.get("/bundle-jobs/{job_id}/review/download", dependencies=[Depends(require_reviewer)])
+def download_review(job_id: str, db: Session = Depends(get_session)):
+    job, review = contract_review.state(db,job_id)
+    if not review.approved_zip or not Path(review.approved_zip).is_file():
+        raise HTTPException(409,"Review has not been released.")
+    return FileResponse(review.approved_zip,filename=bundle_download_name(job.file_name),media_type="application/zip",
+                        headers={"Cache-Control":"no-store"})
 
 
 @router.post("/extract-and-export")
@@ -253,6 +320,8 @@ def export_xlsx(
     job = db.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "Job not found")
+    if get_settings().strict_source_validation:
+        raise HTTPException(409, "Legacy export does not implement strict source verification. Upload through the canonical bundle workflow.")
     blocking = [
         i
         for i in (job_service.get_active_result(job) or {}).get("validationIssues", [])

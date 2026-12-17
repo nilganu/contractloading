@@ -110,6 +110,18 @@ class BundleJob(Base):
     finished_at = Column(DateTime, nullable=True)
 
 
+class BundleReview(Base):
+    """Persistent, revision-bound review state; original ZIP stays immutable."""
+    __tablename__ = "bundle_reviews"
+    job_id = Column(String, primary_key=True)
+    revision = Column(Integer, nullable=False, default=0)
+    document = Column(JSON, nullable=False)
+    decisions = Column(JSON, nullable=False, default=dict)
+    audit = Column(JSON, nullable=False, default=list)
+    source_sha = Column(String, nullable=False)
+    approved_zip = Column(String, nullable=True)
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
 

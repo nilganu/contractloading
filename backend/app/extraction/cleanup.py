@@ -109,18 +109,21 @@ def expand_season_ranges(extraction: ContractExtraction) -> int:
         new_seasons: List[Season] = []
         for season in hotel.seasons:
             ranges = [
-                r for r in (season.additional_ranges or [])
+                (idx, r) for idx, r in enumerate(season.additional_ranges or [])
                 if (r.start_date, r.end_date) != (season.start_date, season.end_date)
             ]
+            original_refs = season.source_cells or []
+            season.source_cells = [ref for ref in original_refs if not ref.field.startswith("additional_ranges.")] or None
             season.additional_ranges = None
             new_seasons.append(season)
-            for i, r in enumerate(ranges, start=2):
+            for i, (idx, r) in enumerate(ranges, start=2):
                 label = _range_label(season.label, i)
                 new_seasons.append(season.model_copy(update={
                     "label": label,
                     "start_date": r.start_date,
                     "end_date": r.end_date,
                     "additional_ranges": None,
+                    "source_cells": [ref for ref in original_refs if ref.field not in ("start_date", "end_date") and not ref.field.startswith("additional_ranges.")] + [ref.model_copy(update={"field": ref.field.split(".")[-1]}) for ref in original_refs if ref.field.startswith(f"additional_ranges.{idx}.")],
                 }))
                 hotel.rates.extend(
                     rate.model_copy(update={"season_label": label})
@@ -174,8 +177,13 @@ def _d(value: Optional[str]) -> Optional[date]:
 def close_season_boundaries(extraction: ContractExtraction) -> int:
     """Back-to-back seasons that share their boundary day: the earlier one
     ends the day before the later one starts. Returns seasons changed."""
+    from ..config import get_settings
+    if get_settings().strict_source_validation:
+        return 0
     changed = 0
     for hotel in extraction.hotels:
+        if hotel.previous_rates is not None or hotel.metadata.name == "Unverified property identity":
+            continue
         dated = [(s, _d(s.start_date), _d(s.end_date)) for s in hotel.seasons]
         dated = [(s, a, b) for s, a, b in dated if a and b and a < b]
         starts = {a for _, a, _ in dated}

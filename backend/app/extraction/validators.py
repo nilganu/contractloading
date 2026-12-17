@@ -53,9 +53,9 @@ def _check_rate_matrix_coverage(hotel: HotelExtraction) -> List[ValidationIssue]
     filled = {
         (r.room_name, r.season_label, r.meal_code)
         for r in (hotel.rates or [])
-        if any(
+        if r.unavailable or any(
             getattr(r, k, None) is not None
-            for k in ("sgl", "dbl", "tpl", "qdp")
+            for k in ("sgl", "dbl", "tpl", "qdp", "unit_rate")
         )
     }
 
