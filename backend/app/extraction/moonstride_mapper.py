@@ -999,9 +999,22 @@ def _group_by_delta(deltas: Dict[int, float]) -> List[Tuple[Tuple[int, int], flo
     return groups
 
 
+def _unit_prices_as_double(extraction: ContractExtraction) -> ContractExtraction:
+    """A whole-unit price (a villa priced per night, not per person) goes in
+    the double column, the same way the extraction prompt asks for it. The
+    canonical result keeps it in unit_rate for review."""
+    if not any(r.unit_rate is not None and r.dbl is None for h in extraction.hotels for r in h.rates):
+        return extraction
+    out = extraction.model_copy(deep=True)
+    for h in out.hotels:
+        for r in h.rates:
+            if r.unit_rate is not None and r.dbl is None:
+                r.dbl = r.unit_rate
+    return out
+
+
 def map_extraction(extraction: ContractExtraction) -> MappingResult:
-    if any(r.unit_rate is not None for h in extraction.hotels for r in h.rates):
-        raise ValueError("Entire-unit price cannot be mapped to occupancy columns without an approved import mapping.")
+    extraction = _unit_prices_as_double(extraction)
     template_id, hotel_rows = build_hotel_rows(extraction)
     supplement_rows = build_supplement_rows(extraction)
     # Derive meal-plan-upgrade supplements from the rate matrix (BB → HB

@@ -92,8 +92,11 @@ def test_bedrooms_not_pax_and_merged_unavailable():
     assert sum(r.unavailable is True for r in m.rates.values())==2
     assert sum(r.unit_rate==3000 for r in m.rates.values())==2
     draft=review_draft("random.pdf",v)
-    with pytest.raises(ValueError,match="Entire-unit"):
-        map_extraction(draft)
+    # Whole-villa prices go in the double column; NA rows stay out.
+    mapped=map_extraction(draft)
+    prices=sorted(r["Adult 2 (DBL)"] for r in mapped.hotel_rows if r.get("Adult 2 (DBL)") is not None)
+    assert prices==[3000,3000,4000,4500]
+    assert draft.hotels[0].rates[0].dbl is None  # the canonical result is unchanged
 
 
 def test_missing_price_and_ambiguous_table_not_reconstructed():
@@ -183,3 +186,20 @@ def test_shared_page_villa_outline_does_not_duplicate_inventory():
     assert len(e.hotels[0].rates)==2
     assert len(e.unassigned_hotels)==1
     assert e.unassigned_hotels[0].rates[0].sgl==999
+
+
+def test_villa_collection_keeps_each_villa_as_a_property():
+    """One shared table, one block of bedroom rows per villa, and the AI
+    named each villa as its own property: they are real, keep them all."""
+    from app.extraction.rate_tables import consolidate_shared_source
+    v=view([(0,0,"Villa",3,1),(0,1,"Bedrooms",3,1),(0,2,"01-Jan-26"),
+        (1,2,"31-Jan-26"),(2,2,"Winter"),(3,0,"Ocean House"),(3,1,"3"),(3,2,"$1500"),
+        (4,0,"Hill House"),(4,1,"4"),(4,2,"$2500")])
+    e=model(["3 Bedroom Villa"])
+    e.hotels[0].metadata.name="Ocean House"
+    hill=model(["4 Bedroom Villa"]).hotels[0]
+    hill.metadata.name="Hill House"
+    e.hotels.append(hill)
+    assert not consolidate_shared_source(e,v,identical_page_scope=True)
+    assert [h.metadata.name for h in e.hotels]==["Ocean House","Hill House"]
+    assert not e.unassigned_hotels

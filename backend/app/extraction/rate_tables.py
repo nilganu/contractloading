@@ -646,20 +646,12 @@ def consolidate_shared_source(extraction: ContractExtraction, view: Optional[Sou
         coords,issues=matrix_audit(hotel,view)
         if coords and not issues:
             verified.append(hotel)
-    if len(verified)==1:
-        chosen=verified[0]
-    else:
-        # Without a proven matrix-bearing model hotel, use a neutral review
-        # grouping only if every source unit name independently matches an
-        # outlined candidate name. Never infer a property identity.
-        model_names={_base_room(h.metadata.name) for h in extraction.hotels}
-        if not {_base_room(room) for room in m.rooms}.issubset(model_names):
-            return False
-        draft=review_draft(extraction.source_filename,view)
-        if draft is None:
-            return False
-        chosen=draft.hotels[0]
-        extraction.notes.extend(draft.notes)
+    if len(verified)!=1:
+        # When the table's unit names are the outlined property names (a
+        # villa collection: one block of bedroom rows per villa), each name
+        # is a real property, not a hallucinated one. Keep them all.
+        return False
+    chosen=verified[0]
     extraction.unassigned_hotels=[h for h in extraction.hotels if h is not chosen]
     extraction.hotels=[chosen]
     extraction.is_multi_hotel=False

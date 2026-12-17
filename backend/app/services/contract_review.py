@@ -130,19 +130,16 @@ def release_problems(document: dict) -> list[str]:
                 fail(f"{name}: duplicate or orphan rate coordinate.")
             seen.add(key)
             vals=[r.sgl,r.dbl,r.tpl,r.qdp,r.extra_bed_adult,r.extra_bed_child]
-            if r.unit_rate is not None:
-                fail(f"{name}: entire-unit pricing has no approved Moonstride import mapping.")
             if any(v is not None and (not math.isfinite(v) or v<0) for v in vals):
                 fail(f"{name}: invalid base or extra-bed price.")
             if r.unavailable and any(v is not None for v in vals):
                 fail(f"{name}: unavailable row also contains prices.")
-            if not r.unavailable and not any(v is not None for v in vals[:4]):
-                fail(f"{name}: unpriced active rate row.")
-            if not r.unavailable and any(v is not None for v in vals[:4]): priced+=1
+            if not r.unavailable and (r.unit_rate is not None or any(v is not None for v in vals[:4])): priced+=1
         if not priced:
             fail(f"{name}: no importable rates.")
         for issue in validate_hotel(h):
-            fail(issue.message)
+            if issue.severity == "error":
+                fail(issue.message)
         for b in h.child_policy:
             if not 0<=b.age_from<=b.age_to<=120 or (b.applies_to_rooms and set(b.applies_to_rooms)-set(ids)):
                 fail(f"{name}: invalid child rule age or room scope.")

@@ -317,3 +317,28 @@ def _cost(s: Supplement) -> str:
     if v is None:
         return "no amount"
     return f"{v:g}%" if s.cost_format == "percentage" else f"{v:g}"
+
+
+def drop_unpriced_hotels(extraction: ContractExtraction) -> int:
+    """A property named in the document but with no prices at all (a villa
+    listed in a heading or footer, say) is left out of the import with a
+    note, so it doesn't hold back the properties that are priced. Returns
+    the number left out. A document with no priced property is unchanged."""
+    def priced(h) -> bool:
+        return any(_price(r) is not None or r.unit_rate is not None for r in h.rates)
+    keep = [h for h in extraction.hotels if priced(h)]
+    if not keep or len(keep) == len(extraction.hotels):
+        return 0
+    dropped = [h for h in extraction.hotels if not priced(h)]
+    for h in dropped:
+        extraction.notes.append(ExtractionNote(
+            category="Source ambiguity", hotel_name=h.metadata.name,
+            note=f"'{h.metadata.name}' is named in the contract but no prices were found for it, "
+                 f"so it is not in the import files. Add it by hand if the contract prices it.",
+        ))
+    names = {h.metadata.name for h in dropped}
+    extraction.hotels = keep
+    extraction.supplements = [s for s in extraction.supplements or [] if s.hotel_name not in names]
+    extraction.is_multi_hotel = len(keep) > 1
+    logger.info("left out %d unpriced hotel(s)", len(dropped))
+    return len(dropped)

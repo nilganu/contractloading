@@ -110,3 +110,15 @@ def test_tax_not_copied_when_only_some_hotels_have_it():
     hotels = [_hotel(n) for n in names]
     x = _x(hotels, [_tax("A"), _tax("B")])
     assert fill_shared_taxes(x) == 0
+
+
+def test_unpriced_hotel_left_out_with_a_note():
+    priced = _hotel("Solara", prices={("5 Bedroom Villa", "Low"): 7250})
+    empty = HotelExtraction(metadata=HotelMetadata(name="Amazing Grace"), rooms=[], meal_plans=[],
+                            seasons=[], rates=[], child_policy=[])
+    x = _x([priced, empty], supplements=[_tax("Solara"), _tax("Amazing Grace")])
+    from app.extraction.checks import drop_unpriced_hotels
+    assert drop_unpriced_hotels(x) == 1
+    assert [h.metadata.name for h in x.hotels] == ["Solara"]
+    assert [s.hotel_name for s in x.supplements] == ["Solara"]
+    assert any(n.hotel_name == "Amazing Grace" and "no prices" in n.note for n in x.notes)

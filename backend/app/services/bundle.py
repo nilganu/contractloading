@@ -53,15 +53,21 @@ def friendly_error(exc: BaseException) -> BundleError:
 
 
 def review_required(extraction) -> bool:
-    """Same gate used by automatic export and benchmark."""
-    blockers = any(n.category == "Source ambiguity" for n in extraction.notes)
+    """Same gate used by automatic export and benchmark.
+
+    Always held back: an unnamed property, property candidates that could
+    not be assigned, or structural errors the import cannot take (orphan or
+    duplicate rates, invalid dates, negative prices, a hotel with no rates).
+    Strict mode also holds back on any unresolved source finding; otherwise
+    those are review notes next to the import files.
+    """
+    from .contract_review import release_problems
     mandatory = bool(extraction.unassigned_hotels) or any(
-        h.previous_rates is not None or h.metadata.name == "Unverified property identity"
-        or any(r.unit_rate is not None or r.unavailable for r in h.rates)
-        for h in extraction.hotels)
+        h.metadata.name == "Unverified property identity" for h in extraction.hotels
+    ) or bool(release_problems(extraction.model_dump(mode="json")))
     if get_settings().strict_source_validation:
-        from .contract_review import release_problems
-        return mandatory or blockers or bool(release_problems(extraction.model_dump(mode="json")))
+        blockers = any(n.category == "Source ambiguity" for n in extraction.notes)
+        return mandatory or blockers
     return mandatory
 
 

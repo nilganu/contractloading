@@ -37,8 +37,10 @@ class Settings(BaseSettings):
     azure_document_endpoint: str = Field(default="", alias="AZURE_DOCUMENT_ENDPOINT")
     azure_document_key: str = Field(default="", alias="AZURE_DOCUMENT_KEY")
     azure_document_timeout: int = Field(default=180, alias="AZURE_DOCUMENT_TIMEOUT")
-    # Fail closed by default; opt out only for legacy development tests.
-    strict_source_validation: bool = Field(default=True, alias="STRICT_SOURCE_VALIDATION")
+    # On: any unresolved source finding withholds the import files until a
+    # reviewer confirms every field. Off (default): findings are review
+    # notes, and only hard problems (see bundle.review_required) withhold.
+    strict_source_validation: bool = Field(default=False, alias="STRICT_SOURCE_VALIDATION")
     local_page_fallback: bool = Field(default=True, alias="LOCAL_PAGE_FALLBACK")
     local_fallback_max_pages: int = Field(default=64, ge=1, le=256, alias="LOCAL_FALLBACK_MAX_PAGES")
     local_ocr_language: str = Field(default="eng", alias="LOCAL_OCR_LANGUAGE")

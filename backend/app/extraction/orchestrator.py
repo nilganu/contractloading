@@ -48,7 +48,7 @@ from .cleanup import (
     flag_overlapping_seasons,
     tidy_extraction,
 )
-from .checks import fill_shared_taxes, rule_notes
+from .checks import drop_unpriced_hotels, fill_shared_taxes, rule_notes
 from .grounding import add_grounding_notes, add_source_evidence_notes, rate_evidence_problem
 from .reader import SourceView, read_source
 from .rate_tables import reconcile_rate_tables, review_draft, consolidate_shared_source
@@ -131,6 +131,7 @@ def _finalize(extraction: ContractExtraction) -> ContractExtraction:
                 extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=hotel.metadata.name,
                     note=f'Season normalization changed date boundaries to {season.start_date}–{season.end_date} for {season.label}; confirm the original contract.'))
     _clean_supplements(extraction)
+    drop_unpriced_hotels(extraction)
     fill_shared_taxes(extraction)
     flag_overlapping_seasons(extraction)
     rule_notes(extraction)

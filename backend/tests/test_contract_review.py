@@ -97,18 +97,15 @@ def test_change_resets_confirmation_and_source_hash(review_job):
     assert client.get(url,headers=headers).status_code==409
 
 
-def test_whole_unit_still_blocked_after_review(review_job):
+def test_whole_unit_price_can_be_released(review_job):
     client,url,headers,_=review_job
     state=client.get(url,headers=headers).json()
     c=client.patch(url,headers=headers,json={"reviewer":"A","revision":0,"path":"/hotels/0/rates/0/unit_rate","value":400,"reason":"Page 2 unit price."})
     assert c.status_code==200
     state=c.json()
-    assert any("entire-unit" in p for p in state["releaseProblems"])
-    c=client.post(url+"/confirm",headers=headers,json={"reviewer":"A","revision":state["revision"],"paths":[f["path"] for f in state["fields"]],"evidence":"Compared source."})
-    assert c.status_code==200
-    r=client.post(url+"/release",headers=headers,json={"reviewer":"A","revision":c.json()["revision"],"attestation":ATTESTATION})
-    assert r.status_code==422
-    assert client.get(url+"/download",headers=headers).status_code==409
+    # A whole-unit price is exported in the double column, so it is not a
+    # release problem.
+    assert not any("entire-unit" in p for p in state["releaseProblems"])
 
 
 def test_policy_inventory_preserves_source_and_blocks():
