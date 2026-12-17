@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .canonical import ContractExtraction
+from .canonical import ContractExtraction, ExtractionNote
 from .extractor import (
     _make_openai_client,
     extract_contract,
@@ -48,7 +48,7 @@ from .cleanup import (
     flag_overlapping_seasons,
     tidy_extraction,
 )
-from .grounding import add_grounding_notes
+from .grounding import add_grounding_notes, add_source_evidence_notes, rate_evidence_problem
 from .reader import SourceView, read_source
 from .splitters import (
     convert_xls_to_xlsx,
@@ -114,9 +114,24 @@ def _finalize(extraction: ContractExtraction) -> ContractExtraction:
     """General clean-up on every path: hotel-name alignment, one season per
     date range, breakfast meal codes, duplicate supplements, then a review
     note for seasons that still overlap."""
+    original_ranges = {(h.metadata.name, s.start_date, s.end_date) for h in extraction.hotels for s in h.seasons}
+    original_ranges.update((h.metadata.name, r.start_date, r.end_date) for h in extraction.hotels for s in h.seasons for r in (s.additional_ranges or []))
     tidy_extraction(extraction)
+    for hotel in extraction.hotels:
+        for season in hotel.seasons:
+            if (hotel.metadata.name, season.start_date, season.end_date) not in original_ranges:
+                extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=hotel.metadata.name,
+                    note=f'Season normalization changed date boundaries to {season.start_date}–{season.end_date} for {season.label}; confirm the original contract.'))
     _clean_supplements(extraction)
     flag_overlapping_seasons(extraction)
+    for hotel in extraction.hotels:
+        if not (hotel.rooms and hotel.seasons and hotel.meal_plans and hotel.rates):
+            extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=hotel.metadata.name,
+                                                  note='UNVERIFIED SOURCE: missing rooms, seasons, meal plans or rates.'))
+        for issue in validate_hotel(hotel):
+            if issue.code == 'MISSING_RATES':
+                extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=hotel.metadata.name,
+                                                      note='UNVERIFIED SOURCE: ' + issue.message + ' Confirm whether missing combinations are genuinely unavailable.'))
     return extraction
 
 
@@ -209,7 +224,9 @@ def _orchestrate(
                 options, extraction,
             )
             _clean_supplements(extraction)
+            _retry_unverified_rate_sources(client, file_block, file_path.name, options, extraction, whole_view)
             add_grounding_notes(extraction, whole_view)
+            add_source_evidence_notes(extraction, whole_view)
             return extraction
         finally:
             if whole_file_id is not None:
@@ -262,13 +279,21 @@ def _orchestrate(
         )
         _clean_supplements(extraction)
         add_grounding_notes(extraction, whole_view)
+        add_source_evidence_notes(extraction, whole_view)
         return extraction
 
     logger.info(
         "multi-hotel extraction: %d/%d hotels succeeded",
         len(per_hotel_results), len(outline.hotels),
     )
-    return _aggregate(per_hotel_results, source_filename=file_path.name)
+    merged = _aggregate(per_hotel_results, source_filename=file_path.name)
+    for error in errors:
+        # Keep the identity, not provider exception payloads that may include
+        # private document contents or credentials.
+        hotel_name = error.split(':', 1)[0]
+        merged.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=hotel_name,
+                                          note='UNVERIFIED SOURCE: hotel extraction failed; this bundle is incomplete.'))
+    return merged
 
 
 # --------------------------------------------------------------------------
@@ -328,10 +353,53 @@ def _extract_one_hotel(
             client, file_block, src_file, hotel.name, options, extraction
         )
         _clean_supplements(extraction)
+        _retry_unverified_rate_sources(client, file_block, src_file.name, options, extraction, view)
         add_grounding_notes(extraction, view)
+        add_source_evidence_notes(extraction, view)
         return extraction
     finally:
         _try_delete(client, file_id)
+
+
+def _retry_unverified_rate_sources(client, file_block, filename, options, extraction, view):
+    """One opt-in focused correction pass; accept only independently supported
+    replacement occupancy values. No verified existing field is overwritten.
+    """
+    from ..config import get_settings
+    if not get_settings().source_evidence_retry or not view or not view.cells:
+        return
+    pending = {}
+    for hotel in extraction.hotels:
+        for rate in hotel.rates:
+            for field in ('sgl', 'dbl', 'tpl', 'qdp'):
+                why = rate_evidence_problem(hotel, rate, field, view)
+                if why:
+                    key = (hotel.metadata.name, rate.room_name, rate.season_label, rate.meal_code, field)
+                    pending[key] = (hotel, rate, why)
+    if not pending:
+        return
+    import json
+    targets = [{"hotel": k[0], "room": k[1], "season": k[2], "meal": k[3], "field": k[4], "problem": v[2]}
+               for k, v in list(pending.items())[:_RETRY_PREVIEW_CAP]]
+    allowed = set(list(pending)[:_RETRY_PREVIEW_CAP])
+    try:
+        patch = parse_extraction_with_file(client, file_block, file_name=filename, options=options,
+            retry_directive="Re-read only these disputed occupancy cells. Return exact matching hotel/room/season/meal, literal value and source_cells. Do not invent any ID. Targets: " + json.dumps(targets))
+    except Exception as exc:
+        logger.warning('Addressed rate correction failed: %s', type(exc).__name__)
+        return
+    for candidate_hotel in patch.hotels:
+        for candidate in candidate_hotel.rates:
+            for field in ('sgl', 'dbl', 'tpl', 'qdp'):
+                key = (candidate_hotel.metadata.name, candidate.room_name, candidate.season_label, candidate.meal_code, field)
+                if key not in allowed or getattr(candidate, field) is None:
+                    continue
+                hotel, old, _ = pending[key]
+                if rate_evidence_problem(hotel, candidate, field, view):
+                    continue
+                setattr(old, field, getattr(candidate, field))
+                old.source_cells = [r for r in (old.source_cells or []) if r.field != field] + [r for r in (candidate.source_cells or []) if r.field == field]
+                allowed.remove(key)
 
 
 def _verify_and_retry_supplements(
@@ -372,7 +440,13 @@ def _verify_and_retry_supplements(
             "verifier pass failed for %r (%s); skipping verify step",
             hotel_name, e,
         )
+        extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
+                                              note='UNVERIFIED SOURCE: independent verifier failed; manual review required.'))
         return extraction
+    for finding in report.findings:
+        if finding.finding_kind != 'MISSING_SUPPLEMENT' or finding.severity == 'error':
+            extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
+                                                  note=f'Verifier {finding.finding_kind} [{finding.field_path}]: {finding.observation}'))
     missing_names = collect_missing_supplement_names(report)
     logger.info(
         "verifier %r: %d finding(s), %d missing supplement(s) flagged",
@@ -395,9 +469,14 @@ def _verify_and_retry_supplements(
         logger.warning(
             "verifier-driven retry failed for %r (%s)", hotel_name, e,
         )
+        extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
+                                              note='UNVERIFIED SOURCE: missing-supplement retry failed.'))
         return extraction
 
     _merge_new_supplements(extraction, patch, hotel_name)
+    # Do not assume a retry has fixed the auditor's original finding.
+    extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
+                                          note='Verifier identified missing supplements; a focused retry ran. Confirm all original findings are resolved: ' + '; '.join(missing_names)))
     return extraction
 
 

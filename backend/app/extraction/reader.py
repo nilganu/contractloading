@@ -29,6 +29,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from .source_cells import SourceCell
 from typing import List, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class SourceView:
     # into text (scan or pasted image, no OCR). Their prices are not in
     # ``numbers``, so the price check must not run on them.
     unread_pages: List[int] = field(default_factory=list)
+    cells: dict[str, SourceCell] = field(default_factory=dict)
 
     def slice_pages(self, pages: List[int]) -> "SourceView":
         """View limited to ``pages`` (1-based), renumbered like the
@@ -99,6 +101,7 @@ class SourceView:
             warnings=list(self.warnings),
             send_file=self.send_file,
             unread_pages=[i for i, p in enumerate(pages, start=1) if p in self.unread_pages],
+            cells={k: c for k, c in self.cells.items() if c.page in pages},
         )
 
     def llm_text(self) -> str:
@@ -126,6 +129,11 @@ class SourceView:
                 "looks misaligned, check the attached page images and prefer "
                 "what the page shows. "
             )
+        if self.cells:
+            intro += (" Cite each literal price using source_cells: field and cell_id. "
+                      "For Excel the ID is the exact sheet title + ! + cell address (e.g. Hotel A!B3). "
+                      "For addressed PDF tables use the displayed cell ID. "
+                      "Never cite a different room, season, occupancy or meal plan; use null if unavailable. ")
         if self.warnings:
             intro += "Reader warnings: " + " ".join(self.warnings) + " "
         return intro + "\n\n" + self.text
@@ -260,6 +268,7 @@ def read_excel(path: Path) -> SourceView:
     ]
     warnings: List[str] = []
     numbers: Set[float] = set()
+    source_cells: dict[str, SourceCell] = {}
 
     for ws in wb.worksheets:
         if ws.sheet_state != "visible":
@@ -271,6 +280,7 @@ def read_excel(path: Path) -> SourceView:
         merges = [str(r) for r in ws.merged_cells.ranges]
         if merges:
             parts.append("Merged ranges: " + ", ".join(merges))
+        merge_anchors = {(r.min_row, r.min_col): r for r in ws.merged_cells.ranges}
         notes: List[str] = []
         skipped_rows = 0
         for row in ws.iter_rows():
@@ -289,13 +299,31 @@ def read_excel(path: Path) -> SourceView:
                 if col in hidden_cols:
                     continue
                 value = cell.value
+                missing_formula = False
                 if cell.data_type == "f":
                     cached = cached_values.get((ws.title, r, cell.column))
+                    missing_formula = cached is None
+                    if missing_formula:
+                        warnings.append(f"Sheet {ws.title}: formula {cell.coordinate} has no cached result; review required.")
                     value = cached if cached is not None else value
                 if value is None or (isinstance(value, str) and not value.strip()):
                     continue
                 shown = _fmt_value(value, cell.number_format)
-                if cell.font is not None and cell.font.strike:
+                cancelled = bool(cell.font is not None and cell.font.strike)
+                native_number = None
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    from decimal import Decimal
+                    native_number = str(Decimal(str(value)) * (100 if "%" in (cell.number_format or "") else 1))
+                anchor = merge_anchors.get((r, cell.column))
+                cell_id = f"{ws.title}!{cell.coordinate}"
+                source_cells[cell_id] = SourceCell(
+                    id=cell_id, group=ws.title, row=r, column=cell.column,
+                    content=str(value) if isinstance(value, str) else shown,
+                    row_span=anchor.max_row - r + 1 if anchor else 1,
+                    column_span=anchor.max_col - cell.column + 1 if anchor else 1,
+                    cancelled=cancelled or missing_formula, native_number=native_number,
+                )
+                if cancelled:
                     shown = f"~~{shown}~~"
                 cells.append(f"{col}{r}={shown}")
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -320,6 +348,7 @@ def read_excel(path: Path) -> SourceView:
 
     return SourceView(
         engine="excel-grid",
+        cells=source_cells,
         text="\n".join(parts),
         numbers=numbers,
         warnings=warnings,
@@ -408,6 +437,59 @@ def _get_converter(ocr: bool = True):
         )
         _converters[ocr] = _converter
     return _converter
+
+
+def _native_pdf_cells(path: Path) -> dict[str, SourceCell]:
+    """Best-effort addressed geometry for PDFs with real table lines/text.
+
+    Scanned/image cells are NOT synthesized. Missing or ambiguous geometry
+    remains unverified; Azure layout is the opt-in OCR path.
+    """
+    import pdfplumber
+    found = {}
+    with pdfplumber.open(str(path)) as pdf:
+        for number, page in enumerate(pdf.pages, 1):
+            for table_no, table in enumerate(page.find_tables(), 1):
+                x = sorted({round(v, 3) for box in table.cells for v in (box[0], box[2])})
+                y = sorted({round(v, 3) for box in table.cells for v in (box[1], box[3])})
+                values = table.extract()
+                group = f"P{number}:N{table_no}"
+                for ri, row in enumerate(table.rows):
+                    for ci, box in enumerate(row.cells):
+                        if box is None or ri >= len(values) or ci >= len(values[ri]):
+                            continue
+                        value = values[ri][ci]
+                        if not value or not value.strip():
+                            continue
+                        x0, y0, x1, y1 = (round(v, 3) for v in box)
+                        r, c = y.index(y0), x.index(x0)
+                        ident = f"{group}:R{r+1}:C{c+1}"
+                        found[ident] = SourceCell(id=ident, group=group, row=r, column=c,
+                                                  content=value.strip(), page=number,
+                                                  row_span=y.index(y1)-r, column_span=x.index(x1)-c,
+                                                  polygon=(x0,y0,x1,y0,x1,y1,x0,y1))
+    return found
+
+
+def _attach_native_pdf_cells(path: Path, view: SourceView) -> SourceView:
+    try:
+        cells = _native_pdf_cells(path)
+    except Exception as exc:
+        logger.warning("Native PDF table coordinates unavailable (%s)", type(exc).__name__)
+        return view
+    if not cells:
+        return view
+    view.cells.update(cells)
+    parts = [view.text.split("\n<!-- page ", 1)[0]]
+    for page in sorted(view.page_texts):
+        addressed = [f"{c.id} [rowSpan={c.row_span}, columnSpan={c.column_span}] = {c.content}"
+                     for c in cells.values() if c.page == page]
+        if addressed:
+            view.page_texts[page] += "\nAddressed native PDF cells:\n" + "\n".join(addressed)
+        parts.append(f"\n<!-- page {page} -->\n{view.page_texts[page]}")
+    if view.page_texts:
+        view.text = "\n".join(parts)
+    return view
 
 
 def read_with_docling(path: Path) -> SourceView:
@@ -528,15 +610,34 @@ def _read_any(path: Path) -> Optional[SourceView]:
     ext = path.suffix.lower()
     if ext in EXCEL_EXTS:
         return read_excel(path)
+    from ..config import get_settings
+    if get_settings().reader_mode == "azure" and ext in {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}:
+        from .azure_reader import read_with_azure
+        try:
+            return read_with_azure(path)
+        except Exception as exc:
+            # No silent downgrade. The review/export gate sees the warning.
+            logger.warning("Azure layout failed (%s); using local reader", type(exc).__name__)
+            try:
+                fallback = read_light(path) if ext in LIGHT_EXTS else None
+                if fallback is not None and ext == ".pdf":
+                    fallback = _attach_native_pdf_cells(path, fallback)
+            except Exception:
+                fallback = None
+            if fallback is not None:
+                fallback.warnings.append("Azure layout failed; local fallback requires review.")
+            return fallback
     if ext in DOCLING_EXTS and docling_available():
         try:
-            return read_with_docling(path)
+            view = read_with_docling(path)
+            return _attach_native_pdf_cells(path, view) if ext == ".pdf" else view
         except Exception as e:  # noqa: BLE001
             if ext not in LIGHT_EXTS:
                 raise
             logger.warning("docling failed for %s (%s); using light reader", path.name, e)
     if ext in LIGHT_EXTS:
-        return read_light(path)
+        view = read_light(path)
+        return _attach_native_pdf_cells(path, view) if ext == ".pdf" else view
     return None
 
 

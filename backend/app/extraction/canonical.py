@@ -162,6 +162,12 @@ class DateRange(BaseModel):
     end_date: str = Field(description="ISO 'YYYY-MM-DD'.")
 
 
+class AmountSource(BaseModel):
+    """One claimed link to an addressed literal source value, verified locally."""
+    field: str = Field(description="Exact field name, e.g. dbl, supplier_cost, start_date, or additional_ranges.0.end_date.")
+    cell_id: str = Field(description="Exact sheet!cell or PDF table cell ID supplied by the reader.")
+
+
 class Season(BaseModel):
     label: str = Field(description="Contract-given label, e.g. 'High', 'Peak', '01.05-15.05'.")
     start_date: str = Field(description="ISO 'YYYY-MM-DD'. First date range of this season.")
@@ -182,6 +188,7 @@ class Season(BaseModel):
         default=None,
         description="Days before arrival when allotment is released back to the hotel.",
     )
+    source_cells: Optional[List[AmountSource]] = None
 
 
 class MealPlanEntry(BaseModel):
@@ -225,6 +232,7 @@ class Rate(BaseModel):
     extra_bed_child_kind: Optional[
         Literal["amount", "discount_percentage"]
     ] = None
+    source_cells: Optional[List[AmountSource]] = None
 
 
 class ChildAgeBand(BaseModel):
@@ -244,6 +252,7 @@ class ChildAgeBand(BaseModel):
         default=None,
         description="For discount_percentage value=50 means 50% off. amount in hotel currency.",
     )
+    source_cells: Optional[List[AmountSource]] = None
     conditions: Optional[str] = None
     applies_to_rooms: Optional[List[str]] = Field(
         default=None,
@@ -328,6 +337,7 @@ class Supplement(BaseModel):
     age_max: Optional[float] = None
     supplier_cost: Optional[float] = None
     customer_price: Optional[float] = None
+    source_cells: Optional[List[AmountSource]] = None
     cost_format: Literal["amount", "percentage"] = Field(
         default="amount",
         description=(

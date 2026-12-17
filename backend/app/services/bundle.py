@@ -9,6 +9,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from ..config import get_settings
 from ..extraction.moonstride_mapper import map_extraction
 from ..extraction.orchestrator import orchestrate_extraction
 from ..extraction.review_notes import write_review_notes
@@ -71,6 +72,19 @@ def build_bundle(input_path: Path, original_name: str, out_dir: Path) -> Path:
                 "No hotel could be found in this file. Check it is a hotel contract.",
                 502,
             )
+        blockers = [n for n in extraction.notes if n.category == "Source ambiguity"]
+        if get_settings().strict_source_validation and blockers:
+            write_review_notes(extraction, notes_path)
+            with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("REVIEW-REQUIRED.txt", (
+                    f"{len(blockers)} unresolved source/validation findings.\n"
+                    "No Moonstride import workbooks were generated.\n"
+                    "Check the original document against the review notes and canonical JSON. "
+                    "Resolve discrepancies before importing.\n"
+                ))
+                zf.write(notes_path, arcname=f"{stem}-review-notes.xlsx")
+                zf.writestr(f"{stem}-canonical-review.json", extraction.model_dump_json(indent=2))
+            return zip_path
         mapped = map_extraction(extraction)
         write_raw_rows(mapped.hotel_rows, mapped.template_id, hotel_path)
         # Always written, even with no supplements: a header-only file shows

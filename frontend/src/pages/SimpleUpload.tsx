@@ -278,7 +278,7 @@ export default function SimpleUpload() {
 
         {phase === "done" && job && (
           <div className="space-y-2 rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-            <p>Done. Your ZIP should have started downloading.</p>
+            <p>Done. Your ZIP should have started downloading. If it contains REVIEW-REQUIRED.txt, resolve the review findings before importing; import workbooks have been withheld.</p>
             <p>
               If it didn't,{" "}
               <a className="font-medium underline" href={downloadUrl(job.id)}>

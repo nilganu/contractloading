@@ -306,3 +306,74 @@ Live OpenAI calls; costs the same as a normal extraction per case and mode.
 - Side-by-side source preview alignment: click a cell, show its source
   bbox highlighted on the rendered PDF page.
 - Diff view between raw LLM output and edited result for audit trails.
+
+
+## Source-grounded reader and review-only protection (opt-in rollout)
+
+The existing Python/FastAPI and React architecture remains unchanged. Excel
+uses its original visible cell grid; native PDF table cells now get stable
+page/table/row/column IDs and bounding boxes. Azure Document Intelligence
+Layout v4 (`2024-11-30`) is an optional alternate reader for PDF and image
+inputs. Its row/column spans and polygons are retained, and pages are
+scoped to the hotel where the existing splitter can identify them.
+
+Configure `backend/.env`:
+
+```dotenv
+# parsed = local reader; raw = existing raw-only route; azure = opt-in cloud layout
+READER_MODE=azure
+AZURE_DOCUMENT_ENDPOINT=https://YOUR-RESOURCE.cognitiveservices.azure.com
+AZURE_DOCUMENT_KEY=YOUR-RESOURCE-KEY
+AZURE_DOCUMENT_TIMEOUT=180
+# Default false; enable in staging after checking the review workflow.
+STRICT_SOURCE_VALIDATION=true
+# Optional one additional OpenAI pass for disputed occupancy prices only.
+SOURCE_EVIDENCE_RETRY=true
+```
+
+Never commit resource credentials or confidential contract fixtures. Azure
+is used only if explicitly selected. Before enabling it, obtain approval
+for supplier document processing in your Azure region and configure data
+retention/security according to your requirements.
+
+The canonical response includes optional `source_cells` claims. Hotel metadata absent from the contract is left null rather than guessed; use a separately verified enrichment source if needed. The
+backend validates exact active cell literals and the room/season/occupancy
+context rather than accepting the same amount anywhere in a file. Exact
+season dates require unambiguous dated source cells. Locale-ambiguous
+amounts, cancelled cells, missing formula caches, unsupported or derived
+amounts, incomplete hotels, verifier findings and unread pages produce
+review notes. Child and supplement amounts remain review-required because
+cell-level value equality does not prove every age/date/room/charge rule.
+When the optional retry is enabled, only the disputed occupancy fields are
+replaced and only when the replacement passes the independent check.
+
+Strict mode withholds both import XLSX files while there is a `Source
+ambiguity` finding. The ZIP instead contains `REVIEW-REQUIRED.txt`, the
+review workbook and the canonical JSON. This is a conservative safety gate,
+not a claim of 100% accuracy or a complete manual approval UI. With strict
+mode off (default), the existing three-file export continues, including the
+review notes. Never treat warnings as a successful verified import. Some
+valid complex contracts will intentionally need review. Native table
+coordinates can be incomplete and Azure OCR itself can be wrong.
+
+Run the new offline regressions (no API keys):
+
+```sh
+cd backend
+python -m unittest tests.test_source_evidence -v
+pytest -q
+```
+
+For the live accuracy evaluation, use locally maintained, human-verified
+`backend/eval/cases/<case>/expected.json` and the corresponding input;
+compare against the same contracts and score each cell and missing/extra
+records, not just the numeric values present in any position.
+
+```sh
+python -m eval.run_eval --modes parsed raw azure
+```
+
+This live benchmark requires configured OpenAI and Azure credentials, and
+incurs provider charges. The Azure mode sends PDF/images to Azure; Excel
+remains native and is not billed to Azure by this reader. No live benchmark
+is implied by successful offline tests.

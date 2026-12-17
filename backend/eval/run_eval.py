@@ -57,7 +57,7 @@ def _run(case: Path, mode: str) -> tuple[ContractExtraction, float]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--draft", metavar="CASE", help="write cases/CASE/draft.json")
-    ap.add_argument("--modes", nargs="+", default=["parsed"], choices=["parsed", "raw"])
+    ap.add_argument("--modes", nargs="+", default=["parsed"], choices=["parsed", "raw", "azure"])
     ap.add_argument("--cases", nargs="*", help="limit to these case names")
     args = ap.parse_args()
 
@@ -86,6 +86,9 @@ def main() -> None:
             try:
                 got, secs = _run(case, mode)
                 s = score(got, expected)
+                s["source_readers"] = sorted({n.note.removeprefix("Source reader: ") for n in got.notes if n.note.startswith("Source reader: ")})
+                if mode == "azure" and _input_of(case).suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"} and s["source_readers"] != ["azure-layout"]:
+                    s["reader_warning"] = "Azure did not handle every extracted hotel; do not treat this as an Azure-only benchmark."
                 s["seconds"] = round(secs, 1)
             except Exception as e:  # noqa: BLE001
                 s = {"error": f"{type(e).__name__}: {e}"}
