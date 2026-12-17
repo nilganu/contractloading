@@ -122,3 +122,39 @@ def test_unpriced_hotel_left_out_with_a_note():
     assert [h.metadata.name for h in x.hotels] == ["Solara"]
     assert [s.hotel_name for s in x.supplements] == ["Solara"]
     assert any(n.hotel_name == "Amazing Grace" and "no prices" in n.note for n in x.notes)
+
+
+def test_single_filled_from_a_single_double_line():
+    from app.extraction.checks import fill_combined_single
+    h = _hotel("Village", rooms=("Deluxe Room", "Family Room"),
+               prices={("Deluxe Room", "Low"): 280, ("Family Room", "Low"): 500})
+    view = SourceView(engine="text", text=(
+        "Deluxe Room\nSingle/Double $280Nett $320Nett\nFamily Room\nTriple $500Nett $590Nett\n"))
+    x = _x([h])
+    assert fill_combined_single(x, view) == 1
+    rates = {r.room_name: r for r in x.hotels[0].rates}
+    assert rates["Deluxe Room"].sgl == 280
+    assert rates["Family Room"].sgl is None  # its price is on a Triple line
+    assert any("single or double" in n.note for n in x.notes)
+
+
+def test_single_not_filled_without_a_combined_label():
+    from app.extraction.checks import fill_combined_single
+    h = _hotel("Hotel", prices={("5 Bedroom Villa", "Low"): 300})
+    x = _x([h])
+    assert fill_combined_single(x, SourceView(engine="text", text="Double $300\nSingle $250")) == 0
+    assert x.hotels[0].rates[0].sgl is None
+
+
+def test_single_filled_from_a_single_twin_column_heading():
+    from app.extraction.checks import fill_combined_single
+    from app.extraction.source_cells import SourceCell
+    cells = {
+        "h": SourceCell(id="h", group="t", row=0, column=1, content="Single / Twin"),
+        "r": SourceCell(id="r", group="t", row=1, column=0, content="Sea Breeze Room"),
+        "p": SourceCell(id="p", group="t", row=1, column=1, content="2,100"),
+    }
+    h = _hotel("Kata", rooms=("Sea Breeze Room",), prices={("Sea Breeze Room", "Low"): 2100})
+    x = _x([h])
+    assert fill_combined_single(x, SourceView(engine="t", text="x", cells=cells)) == 1
+    assert x.hotels[0].rates[0].sgl == 2100

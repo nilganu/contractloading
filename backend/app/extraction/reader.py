@@ -617,6 +617,52 @@ def read_light(path: Path) -> SourceView:
     )
 
 
+AZURE_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+# A page with at least this many prices but no table the local reader can
+# see is a table drawn without lines: send it to Azure for the structure.
+_LINELESS_MIN_PRICES = 8
+
+
+def azure_configured() -> bool:
+    from ..config import get_settings
+    s = get_settings()
+    return bool(s.azure_document_endpoint and s.azure_document_key)
+
+
+def azure_reasons(path: Path) -> List[str]:
+    """Why ``path`` needs Azure layout reading, or [] when the local
+    reader is enough. Images always need it; a PDF needs it for scanned or
+    picture pages, or for a price table drawn without lines."""
+    ext = path.suffix.lower()
+    if ext not in AZURE_EXTS:
+        return []
+    if ext != ".pdf":
+        return ["image file"]
+    reasons: List[str] = []
+    try:
+        pictures = pdf_visual_pages(path)
+    except Exception:  # noqa: BLE001 - unreadable text layer
+        return ["no readable text layer"]
+    if pictures:
+        reasons.append(f"scanned or picture page(s) {pictures}")
+    try:
+        from . import formats
+        from .checks import source_prices
+        _, page_texts = formats.read_pdf_text(path)
+        table_pages = {c.page for c in _native_pdf_cells(path).values()}
+        lineless = [
+            n for n, text in sorted(page_texts.items())
+            if n not in pictures and n not in table_pages
+            and len(source_prices(text)) >= _LINELESS_MIN_PRICES
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("table detection failed for %s (%s)", path.name, type(exc).__name__)
+        lineless = []
+    if lineless:
+        reasons.append(f"price table without lines on page(s) {lineless}")
+    return reasons
+
+
 def _read_any(path: Path) -> Optional[SourceView]:
     """Best available reader for ``path``: Excel grid, else Docling when
     installed, else the light reader. ``None`` when nothing can read it
@@ -625,7 +671,17 @@ def _read_any(path: Path) -> Optional[SourceView]:
     if ext in EXCEL_EXTS:
         return read_excel(path)
     from ..config import get_settings
-    if get_settings().reader_mode == "azure" and ext in {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}:
+    settings = get_settings()
+    use_azure = False
+    if ext in AZURE_EXTS:
+        if settings.reader_mode == "azure":
+            use_azure = True
+        elif settings.reader_mode == "auto" and azure_configured():
+            reasons = azure_reasons(path)
+            if reasons:
+                logger.info("reader: %s goes to Azure: %s", path.name, "; ".join(reasons))
+                use_azure = True
+    if use_azure:
         from .azure_reader import read_with_azure
         try:
             return read_with_azure(path)

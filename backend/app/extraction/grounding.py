@@ -78,6 +78,8 @@ def add_grounding_notes(
     ungrounded amounts."""
     if view is None:
         return 0
+    from .checks import fill_combined_single
+    fill_combined_single(extraction, view)
     if view.unread_pages:
         # Part of the source is a picture the reader couldn't turn into
         # text: every price on it would be flagged "not found" wrongly.

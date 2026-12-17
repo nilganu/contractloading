@@ -63,7 +63,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--case-dir", type=Path, default=CASES, help="directory of locally labeled holdout contracts")
     ap.add_argument("--draft", metavar="CASE", help="write cases/CASE/draft.json")
-    ap.add_argument("--modes", nargs="+", default=["parsed"], choices=["parsed", "raw", "azure"])
+    ap.add_argument("--modes", nargs="+", default=["parsed"], choices=["parsed", "raw", "azure", "auto"])
     ap.add_argument("--cases", nargs="*", help="limit to these case names")
     ap.add_argument(
         "--min-rates", type=float, default=None,

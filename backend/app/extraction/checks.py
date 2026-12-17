@@ -342,3 +342,80 @@ def drop_unpriced_hotels(extraction: ContractExtraction) -> int:
     extraction.is_multi_hotel = len(keep) > 1
     logger.info("left out %d unpriced hotel(s)", len(dropped))
     return len(dropped)
+
+
+# --------------------------------------------------------------------------
+# "Single/Double $280": one price for one or two guests
+# --------------------------------------------------------------------------
+
+_COMBINED = re.compile(
+    r"\b(?:single|sgl|sgle)\s*(?:/|\bor\b|&|\band\b|\+)\s*(?:double|dbl|twin|twn)\b"
+    r"|\b(?:double|dbl|twin|twn)\s*(?:/|\bor\b|&|\band\b|\+)\s*(?:single|sgl|sgle)\b",
+    re.I,
+)
+# A line that names one occupancy on its own ("Double $300") means that
+# price is not shared with single.
+_SOLO = re.compile(r"\b(?:double|dbl|twin|twn|triple|tpl|quad|quadruple|qdp)\b", re.I)
+
+
+def _combined_prices(view: SourceView) -> Tuple[Set[float], Set[float]]:
+    """Prices written next to a combined single/double label, and prices
+    written next to a single-occupancy label of another kind."""
+    combined: Set[float] = set()
+    solo: Set[float] = set()
+    for line in (view.text or "").splitlines():
+        prices = source_prices(line)
+        if not prices:
+            continue
+        if _COMBINED.search(line):
+            combined |= prices
+        elif _SOLO.search(line):
+            solo |= prices
+    # Table cells whose row or column heading is a combined label.
+    if view.cells:
+        from .source_cells import contexts
+        cells = list(view.cells.values())
+        for cell in cells:
+            if cell.cancelled:
+                continue
+            values = source_prices(cell.content) or (
+                {float(cell.content.replace(",", ""))}
+                if re.fullmatch(r"\d{1,3}(?:,\d{3})+|\d+", cell.content.strip()) else set()
+            )
+            if not values:
+                continue
+            left, above = contexts(cell, cells)
+            if any(_COMBINED.search(label) for label in left + above):
+                combined |= {round(v, 2) for v in values}
+    return combined, solo
+
+
+def fill_combined_single(extraction: ContractExtraction, view: Optional[SourceView]) -> int:
+    """When the contract prices a room "Single/Double" (or SGL/DBL,
+    Single or Twin...), the single price is the double price. The model
+    sometimes leaves single empty; fill it, with a note. Returns rates
+    changed."""
+    if view is None or not view.text:
+        return 0
+    combined, solo = _combined_prices(view)
+    shared = combined - solo
+    if not shared:
+        return 0
+    changed = 0
+    for h in extraction.hotels:
+        filled = []
+        for r in h.rates:
+            if r.sgl is None and r.dbl is not None and round(float(r.dbl), 2) in shared:
+                r.sgl = r.dbl
+                filled.append(f"{r.room_name} / {r.season_label} / {r.meal_code} = {r.dbl:g}")
+        if filled:
+            changed += len(filled)
+            extraction.notes.append(ExtractionNote(
+                category="Other", hotel_name=h.metadata.name,
+                note=(f"The contract gives one price for single or double occupancy, so the "
+                      f"single price was set to the double price for {len(filled)} rate(s): "
+                      f"{_listed(filled)}."),
+            ))
+    if changed:
+        logger.info("single price filled from a Single/Double label: %d", changed)
+    return changed
