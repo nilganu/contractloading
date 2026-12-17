@@ -110,3 +110,72 @@ def score(got: ContractExtraction, expected: ContractExtraction) -> Dict[str, An
             {"key": list(map(str, k)), "expected": v, "got": g} for k, v, g in wrong[:20]
         ],
     }
+
+
+def semantic_fields(extraction: ContractExtraction):
+    """Multiset of business-field identities and literal values. Duplicate
+    emitted records count as extras; no last-write-wins score inflation.
+    Nulls are not expected fields; populated invented fields count as extras.
+    """
+    from collections import Counter
+    from decimal import Decimal
+    import json
+    fields=Counter()
+    def value(v):
+        if isinstance(v,bool): return "true" if v else "false"
+        if isinstance(v,(float,int)): return str(Decimal(str(v)).normalize())
+        if isinstance(v,str): return " ".join(v.casefold().split())
+        return json.dumps(v,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    def emit(group,key,record,skip=()):
+        for f,v in record.items():
+            if f in {"source_cells","previous_rates","previous_rooms","previous_seasons"} or f in skip or v is None:
+                continue
+            if isinstance(v,list):
+                for i,item in enumerate(v):
+                    if isinstance(item,dict):
+                        emit(group,key+(f,i),item)
+                    else: fields[(group,key+(f,),value(item))]+=1
+            else: fields[(group,key+(f,),value(v))]+=1
+    for h in extraction.hotels:
+        hotel=(_n(h.metadata.name),)
+        emit("metadata",hotel,h.metadata.model_dump())
+        seasons={s.label:(s.start_date,s.end_date) for s in h.seasons}
+        for r in h.rooms: emit("room",hotel+(_n(r.name),),r.model_dump())
+        for s in h.seasons: emit("season",hotel+(s.start_date,s.end_date),s.model_dump(),("label",))
+        for m in h.meal_plans: emit("meal",hotel+(_n(m.code),),m.model_dump())
+        for r in h.rates:
+            dates=seasons.get(r.season_label,("unknown",r.season_label))
+            emit("rate",hotel+(_n(r.room_name),*dates,_n(r.meal_code)),r.model_dump(),("room_name","season_label","meal_code"))
+        for b in h.child_policy:
+            emit("child",hotel+(_n(b.position),b.age_from,b.age_to,tuple(sorted(_n(x) for x in b.applies_to_rooms or []))),b.model_dump())
+    for s in extraction.supplements:
+        emit("supplement",(_n(s.hotel_name),_n(s.name),s.start_date,s.end_date,s.ordinal,_n(s.traveler_type),_n(s.rooms)),s.model_dump())
+    # Exact note comparison is intentionally demanding; do not equate merely
+    # shared keywords with verified cancellation/special-offer semantics.
+    for n in extraction.notes:
+        if n.category not in {"Other","Source ambiguity"}:
+            emit("policy_note",(_n(n.hotel_name),n.category),{"note":n.note})
+    emit("contract",(),{"detected_rate_type":extraction.detected_rate_type})
+    return fields
+
+
+def compare_fields(actual, expected):
+    from collections import Counter
+    correct=sum((actual & expected).values())
+    ekeys=Counter();akeys=Counter()
+    for (group,key,_),count in expected.items(): ekeys[group,key]+=count
+    for (group,key,_),count in actual.items(): akeys[group,key]+=count
+    present=sum((ekeys & akeys).values())
+    e=sum(expected.values()); a=sum(actual.values())
+    return {"expected":e,"extracted":a,"correct":correct,"present":present,
+            "missing":e-present,"wrong":present-correct,"extra":a-present,
+            "recall":correct/e if e else None,"precision":correct/a if a else None,
+            "completeness":present/e if e else None}
+
+
+def score_business_fields(got: ContractExtraction, expected: ContractExtraction):
+    a=semantic_fields(got); e=semantic_fields(expected)
+    groups=sorted({k[0] for k in a}|{k[0] for k in e})
+    return {"overall":compare_fields(a,e),"by_category":{
+        group:compare_fields(type(a)({k:v for k,v in a.items() if k[0]==group}),
+                             type(e)({k:v for k,v in e.items() if k[0]==group})) for group in groups}}

@@ -129,7 +129,7 @@ def read_with_azure(path: Path) -> SourceView:
     from pypdf import PdfReader
     expected = set(range(1, len(PdfReader(str(path)).pages) + 1))
     observed = {int(p['pageNumber']) for p in result.get('pages', [])}
-    missing = sorted(expected - observed)
+    missing = sorted((expected - observed) | set(view.unread_pages))
     if not missing:
         return view
     logger.warning('Azure returned %d/%d PDF pages; requesting missing page ranges', len(observed & expected), len(expected))
@@ -155,6 +155,9 @@ def read_with_azure(path: Path) -> SourceView:
     view.unread_pages = sorted(set(missing) | {p for p in expected if not view.page_texts.get(p, '').strip()})
     if missing:
         view.warnings.append(f'Azure page coverage incomplete; missing source pages: {missing}. Review required.')
+    if view.unread_pages:
+        from .page_fallback import recover_pdf_pages
+        recover_pdf_pages(path, view, view.unread_pages)
     view.text = f'# {path.name} (Azure Document Intelligence Layout)\n' + '\n'.join(
         f'\n<!-- page {p} -->\n{t}' for p, t in sorted(view.page_texts.items())
     )

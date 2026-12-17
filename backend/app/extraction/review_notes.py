@@ -61,6 +61,15 @@ def write_review_notes(extraction: ContractExtraction, dest: Path) -> Path:
         cell.font = Font(bold=True)
     for name, width in {"A":30,"B":35,"D":35,"E":15,"F":15,"N":60}.items():
         prices.column_dimensions[name].width=width
+    policies = wb.create_sheet("Policy source excerpts")
+    policies.append(["Category", "Source", "Verbatim candidate excerpt"])
+    for clause in extraction.policy_clauses or []:
+        policies.append([clause.category, clause.source_ref, clause.quote])
+    policies.freeze_panes = "A2"
+    for col,width in {"A":25,"B":45,"C":110}.items():
+        policies.column_dimensions[col].width=width
+    for row in policies.iter_rows():
+        row[-1].alignment = Alignment(wrap_text=True, vertical="top")
     # Contract strings are data, not spreadsheet formulas.
     for sheet in wb.worksheets:
         for row in sheet.iter_rows():

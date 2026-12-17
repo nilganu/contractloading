@@ -1,3 +1,4 @@
+import ContractFieldReview from "../components/ContractFieldReview";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 // In dev `/api` is proxied by Vite; in prod set VITE_API_BASE to the
@@ -21,6 +22,7 @@ type JobInfo = {
   queuePosition: number;
   elapsedSeconds: number;
   createdAt: string;
+  reviewRequired?: boolean;
 };
 
 type Saved = { id: string; fileName: string; startedAt: number };
@@ -128,7 +130,8 @@ export default function SimpleUpload() {
         setJob(info);
         if (info.status === "done") {
           finish("done");
-          startDownload(info.id);
+          if (info.reviewRequired) save(current);
+          else startDownload(info.id);
           return;
         }
         if (info.status === "failed") {
@@ -207,7 +210,7 @@ export default function SimpleUpload() {
   const shownName = job?.fileName || saved?.fileName || file?.name;
 
   return (
-    <main className="mx-auto max-w-md p-8">
+    <main className={job?.reviewRequired && phase==="done" ? "mx-auto max-w-6xl p-6" : "mx-auto max-w-md p-8"}>
       <h1 className="text-2xl font-semibold text-slate-900">
         Hotel Contract Extractor
       </h1>
@@ -278,7 +281,7 @@ export default function SimpleUpload() {
 
         {phase === "done" && job && (
           <div className="space-y-2 rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-            <p>Done. Your ZIP should have started downloading. If it contains REVIEW-REQUIRED.txt, resolve the review findings before importing; import workbooks have been withheld.</p>
+            <p>{job.reviewRequired ? "Review required. Import workbooks have been withheld. Download the review ZIP or review the source fields below." : "Verified bundle ready. Your ZIP should have started downloading."}</p>
             <p>
               If it didn't,{" "}
               <a className="font-medium underline" href={downloadUrl(job.id)}>
@@ -299,6 +302,7 @@ export default function SimpleUpload() {
           </button>
         )}
       </form>
+      {phase === "done" && job?.reviewRequired && <ContractFieldReview apiBase={API_BASE} jobId={job.id} fileName={job.fileName}/>}
     </main>
   );
 }

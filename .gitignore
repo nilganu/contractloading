@@ -35,3 +35,4 @@ backend/storage/exports/*
 # Eval outputs
 backend/eval/reports/
 backend/eval/cases/*/draft.json
+backend/eval/cases/

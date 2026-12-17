@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from ..config import get_settings
-from ..db import BundleJob, SessionLocal
+from ..db import BundleJob, BundleReview, SessionLocal
+import zipfile
 from .bundle import BundleError, build_bundle, friendly_error
 
 log = logging.getLogger("bundle_jobs")
@@ -139,6 +140,10 @@ def cleanup_expired() -> int:
             .all()
         )
         for job in old:
+            review = db.get(BundleReview, job.id)
+            if review:
+                _unlink(review.approved_zip)
+                db.delete(review)
             _unlink(job.zip_path)
             _unlink(job.upload_path)
             db.delete(job)
@@ -187,8 +192,11 @@ def _run(job_id: str) -> None:
             job.finished_at = datetime.utcnow()
         else:
             _fail(job, error or "Extraction failed.")
-        _unlink(job.upload_path)
-        job.upload_path = None
+        # Preserve the original source for human comparison only for a
+        # review-required job, under the existing retention window.
+        if not (zip_path and error is None and needs_review(zip_path)):
+            _unlink(job.upload_path)
+            job.upload_path = None
         db.commit()
     log.info("job %s finished: %s", job_id, "done" if error is None else "failed")
 
@@ -197,6 +205,14 @@ def _fail(job: BundleJob, message: str) -> None:
     job.status, job.stage = "failed", None
     job.error = message
     job.finished_at = datetime.utcnow()
+
+
+def needs_review(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return "REVIEW-REQUIRED.txt" in zf.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
 
 
 def _public(job: BundleJob, ahead: int = 0) -> Dict[str, Any]:
@@ -211,4 +227,5 @@ def _public(job: BundleJob, ahead: int = 0) -> Dict[str, Any]:
         "queuePosition": ahead + 1 if job.status == "queued" else 0,
         "elapsedSeconds": max(0, elapsed),
         "createdAt": job.created_at.isoformat() + "Z",
+        "reviewRequired": bool(job.status == "done" and job.zip_path and needs_review(Path(job.zip_path))),
     }

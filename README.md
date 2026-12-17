@@ -64,7 +64,7 @@ frontend/               React + Vite + TS review UI
     types/              shared TS types mirroring backend
   package.json
   vite.config.ts
-fixtures/               Sample contracts (place your Volonline file here)
+fixtures/               Local sample contracts (do not commit supplier documents)
 exports_samples/        Reference / generated XLSX exports
 ```
 
@@ -157,7 +157,7 @@ npm test
 
 ## Generalization features
 
-This isn't a one-off Acrotel extractor. The pipeline has five guarantees
+The pipeline is designed for different document layouts and has five features
 that make it work across varied contracts:
 
 ### 1. PDF strategy router ([backend/app/services/pdf_strategy.py](backend/app/services/pdf_strategy.py))
@@ -416,3 +416,75 @@ Offline synthetic layout tests:
 cd backend
 pytest tests/test_rate_tables.py tests/test_source_evidence.py -q
 ```
+
+### Human source review, local PDF recovery and quality benchmarks
+
+The canonical background upload workflow now attempts native PDF text and
+local Tesseract OCR on missing/unread Azure pages. Local recovery never
+fabricates table coordinates and is always a source-review finding. Install
+the Tesseract system executable and language packs on the backend host
+(e.g. tesseract-ocr and tesseract-ocr-eng on Debian/Ubuntu). PDF rendering
+uses the existing pdfplumber/PDFium dependency. Without the executable the
+native text fallback still works, but scans may remain unread. Limits:
+LOCAL_PAGE_FALLBACK=true, LOCAL_FALLBACK_MAX_PAGES=64,
+LOCAL_OCR_LANGUAGE=eng, LOCAL_OCR_TIMEOUT=20 (seconds per OCR page).
+The fallback does not measure OCR correctness or verify every table cell.
+
+The policy inventory preserves source excerpts and source references for
+child/infant pricing, special offers, mandatory/optional supplements,
+cancellation/no-show, payment/tax and booking restrictions. The independent
+verifier checks semantic scope, including age/dates/blackouts/charge basis.
+The excerpts are lexical candidates, not a guarantee of complete semantic
+extraction. Cancellation and free-form offer terms remain review data rather
+than being silently converted to rate rows.
+
+For a review-required background bundle:
+
+1. Configure a strong REVIEW_APPROVAL_KEY on the backend only; never
+   commit the key or expose it as a Vite environment variable. Access over
+   HTTPS. If unset, approval routes are disabled.
+2. Upload through the simple canonical bundle page. A withheld ZIP is still
+   downloadable. Open the review panel with the operator credential and
+   download the immutable original source (retained with the review job
+   under the existing retention policy).
+3. Correct individual fields or explicitly replace a record collection JSON
+   to add/remove rows. Review notes and policy excerpts are immutable.
+   Each change clears prior field confirmations (dependencies may have
+   changed), invalidates altered source-cell claims and increments revision.
+4. Compare selected fields against the source, enter the source location
+   and reasoning, and confirm. All fields, including null/empty values,
+   original findings and policy excerpts, must be confirmed. Concurrent
+   stale changes are rejected.
+5. After complete-source attestation, the server validates the canonical
+   mapping and writes a separate, immutable human-approved ZIP with
+   HUMAN-APPROVAL.json (revision, source/document hashes, actor, evidence and
+   correction audit). No export if required confirmations or structural
+   checks remain. Whole-unit pricing without an approved template mapping,
+   duplicate/orphan coordinates and unassigned property candidates remain
+   hard blockers. The original review ZIP remains unchanged.
+
+The shared operator credential is a deployment-level guard, not per-user
+authentication; reviewer names are self-declared. Integrate the application's
+SSO/RBAC and production audit/retention controls before multi-user deployment.
+The legacy JSON job export route is disallowed while strict validation is
+enabled; use the canonical upload/review path instead. Strict source validation
+defaults to true and is enabled in the deployment template.
+
+**Benchmark** (local only, does not request cloud credentials):
+
+    cd backend
+    pip install -r requirements.txt -r requirements-eval.txt
+    python -m eval.synthetic_suite --out /tmp/synthetic-contracts --count 40
+
+This creates original synthetic Excel/PDF and scan fixtures plus independent
+base-grid expectations, testing the local structured reader and policy-category
+candidate coverage. Scan/ambiguous inputs deliberately test abstention. Do not
+interpret the result as live Azure/OpenAI or unseen real supplier accuracy.
+For independently human-labeled complete contracts, run
+python -m eval.run_eval --case-dir /private/holdout --modes azure.
+Each directory must contain one input file and human-verified expected.json.
+Metrics include exact business-field precision, recall, completeness,
+wrong/missing/extra fields, actual automatic export rate and false automatic
+approvals. Synthetic base references (expected-base.json) are not full-contract
+truth and must not be fed into the full scorer as such.
+Private fixtures and outputs are excluded from Git.

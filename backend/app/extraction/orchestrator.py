@@ -493,10 +493,23 @@ def _verify_and_retry_supplements(
         "verifier %r: %d finding(s), %d missing supplement(s) flagged",
         hotel_name, len(report.findings), len(missing_names),
     )
-    if not missing_names:
+    child_findings = [f for f in report.findings if f.finding_kind == "MISSING_CHILD_BAND"]
+    policy_findings = [f for f in report.findings if f.finding_kind == "OTHER" and
+                       any(word in (f.field_path + " " + f.observation).lower()
+                           for word in ("cancellation", "no-show", "no show", "special offer", "promotion", "early departure"))]
+    if not (missing_names or child_findings or policy_findings):
         return extraction
 
-    directive = _build_missing_supplements_directive(hotel_name, missing_names)
+    directives = []
+    if missing_names:
+        directives.append(_build_missing_supplements_directive(hotel_name, missing_names))
+    if child_findings:
+        directives.append("Re-read source child pricing; add missing child_policy bands only. Preserve exact age boundaries, position, room scope, conditions and source cells. Do not infer a missing value or broaden room scope. Audit findings: " +
+                          "; ".join(f.observation for f in child_findings[:_RETRY_PREVIEW_CAP]))
+    if policy_findings:
+        directives.append("Re-read missing cancellation and special offer clauses. Emit exact conditions, charges, booking/stay windows and exclusions as source-based notes; preserve ambiguity. Audit findings: " +
+                          "; ".join(f.observation for f in policy_findings[:_RETRY_PREVIEW_CAP]))
+    directive = "\n".join(directives)
     try:
         patch = parse_extraction_with_file(
             client,
@@ -511,13 +524,40 @@ def _verify_and_retry_supplements(
             "verifier-driven retry failed for %r (%s)", hotel_name, type(e).__name__,
         )
         extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
-                                              note='UNVERIFIED SOURCE: missing-supplement retry failed.'))
+                                              note='UNVERIFIED SOURCE: missing-rule retry failed.'))
         return extraction
 
-    _merge_new_supplements(extraction, patch, hotel_name)
-    # Do not assume a retry has fixed the auditor's original finding.
+    if missing_names:
+        # Filter the retry before calling the legacy merge helper. A charge
+        # attributed to another hotel is not evidence for this hotel.
+        scoped_patch = patch.model_copy(update={"supplements": [
+            s for s in patch.supplements
+            if (s.hotel_name or "").strip().casefold() == hotel_name.strip().casefold()
+        ]})
+        _merge_new_supplements(extraction, scoped_patch, hotel_name)
+    if child_findings:
+        matching = next((h for h in patch.hotels if
+                         (h.metadata.name or "").strip().casefold() == (target.metadata.name or "").strip().casefold()), None)
+        if matching:
+            def signature(band):
+                return (band.position, band.age_from, band.age_to, band.value_type, band.value,
+                        tuple(sorted(band.applies_to_rooms or [])), band.conditions)
+            existing = {signature(b) for b in target.child_policy}
+            for band in matching.child_policy:
+                if signature(band) not in existing:
+                    target.child_policy.append(band)
+                    existing.add(signature(band))
+    if policy_findings:
+        existing = {(n.category, n.note, n.hotel_name) for n in extraction.notes}
+        for note in patch.notes:
+            key = (note.category, note.note, note.hotel_name)
+            if (note.category in ("Cancellation", "Special offer") and
+                (note.hotel_name or "").strip().casefold() == (target.metadata.name or "").strip().casefold() and key not in existing):
+                extraction.notes.append(note)
+                existing.add(key)
+    # Retain all original findings: retries are candidates, never approvals.
     extraction.notes.append(ExtractionNote(category='Source ambiguity', hotel_name=target.metadata.name,
-                                          note='Verifier identified missing supplements; a focused retry ran. Confirm all original findings are resolved: ' + '; '.join(missing_names)))
+                                          note='Verifier identified missing rules; a focused retry ran. Confirm all original findings against the source: ' + '; '.join(missing_names)))
     return extraction
 
 
@@ -557,10 +597,9 @@ def _merge_new_supplements(
     season_label)."""
     def _key(s) -> Any:
         # Identity signature for dedup. The name field is INTENTIONALLY
-        # omitted — the LLM frequently rephrases names on retry (e.g.
-        # "X- Mass Gala Dinner 24.12.25 Obligatory" → "X-Mass Gala
-        # Dinner — 24.12.25"), and a name-based key would let those
-        # duplicates through. The combination of dates, traveler type,
+        # omitted — models frequently rephrase names on retries, and
+        # name-based keys can let duplicates through. The combination
+        # of dates, traveler type,
         # cost, charge/calc method and season is enough to identify
         # a unique supplement.
         return (
@@ -663,19 +702,16 @@ def _dedup_supplements(extraction: ContractExtraction) -> None:
     """Collapse near-duplicate supplements emitted by the LLM in the
     initial pass or any retry. Identity is the SAME signature
     ``_merge_new_supplements`` uses — name is intentionally omitted
-    because the model frequently rephrases it across retries (e.g.
-    "X- Mass Gala Dinner 24.12.25 Obligatory" → "X-Mass Gala Dinner —
-    24.12.25"). The combination of dates, traveler type, cost,
+    because models frequently rephrase names across retries.
+    The combination of dates, traveler type, cost,
     charge/calc method and season is enough to identify a unique
     supplement.
 
-    Per-hotel scoping: a "Gala 50 EUR Adult" at Hotel A and a separate
-    "Gala 50 EUR Adult" at Hotel B are NOT duplicates."""
+    Per-hotel scoping: identical charges at different properties are
+    NOT duplicates."""
     def _key(s) -> Any:
-        # Use whichever cost field is non-null as the canonical cost so
-        # ``(supplier_cost=15, customer_price=None)`` and
-        # ``(supplier_cost=None, customer_price=15)`` collapse — the LLM
-        # sometimes fills one but not the other across retries.
+        # Use whichever cost field is non-null as the canonical cost.
+        # Models sometimes populate different cost fields across retries.
         cost = s.supplier_cost if s.supplier_cost is not None else s.customer_price
         return (
             (s.hotel_name or "").strip().lower(),
@@ -742,10 +778,9 @@ def _dedup_canonical(hotel, notes=None) -> None:
         seen_keys.add(key)
         unique_seasons.append(s)
     # Date-range subsumption: when one emitted season's range is fully
-    # CONTAINED within another's, drop the contained one — that's the
-    # "01/04-13/06 & 15/09-31/10" vs "15/09-31/10" Acrotel case where
-    # the LLM emitted the combined period AND one of its halves as
-    # separate seasons. The longer / earlier period wins because the
+    # CONTAINED within another's, drop the contained one when the model
+    # emitted a combined period and a contained sub-period as separate
+    # seasons. The longer / earlier period wins because the
     # rates attached to it are typically more complete.
     def _date_tuple(d):
         if not isinstance(d, str) or len(d) < 10:
@@ -956,6 +991,7 @@ def _aggregate(
     seen_hotels: Dict[str, Any] = {}
     supplements: List[Any] = []
     notes: List[Any] = []
+    clauses = []
     # Weighted vote: each hotel's rate type counts proportionally to how
     # many priced rate rows it contributed. A 100-row hotel outweighs a
     # 1-row hotel where the LLM happened to misclassify.
@@ -983,6 +1019,7 @@ def _aggregate(
             seen_hotels[key] = h
         supplements.extend(e.supplements or [])
         notes.extend(e.notes or [])
+        clauses.extend(e.policy_clauses or [])
 
     hotels = list(seen_hotels.values())
     detected = (
@@ -997,6 +1034,7 @@ def _aggregate(
         detected_rate_type=detected,
         hotels=hotels,
         supplements=supplements,
+        policy_clauses=list({(c.category,c.source_ref,c.quote):c for c in clauses}.values()) or None,
         notes=notes,
     )
 

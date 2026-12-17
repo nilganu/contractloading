@@ -35,7 +35,7 @@ from typing import List, Optional, Set
 logger = logging.getLogger(__name__)
 
 # Above this the text view is too big to be useful next to the file; we
-# fall back to the raw file only (a 15-hotel Volonline sheet is ~20k).
+# fall back to the raw file only.
 MAX_TEXT_CHARS = 400_000
 
 EXCEL_EXTS = {".xlsx", ".xlsm"}
@@ -80,6 +80,7 @@ class SourceView:
     # ``numbers``, so the price check must not run on them.
     unread_pages: List[int] = field(default_factory=list)
     cells: dict[str, SourceCell] = field(default_factory=dict)
+    fallback_pages: dict[int, str] = field(default_factory=dict)
 
     def slice_pages(self, pages: List[int]) -> "SourceView":
         """View limited to ``pages`` (1-based), renumbered like the
@@ -102,6 +103,7 @@ class SourceView:
             send_file=self.send_file,
             unread_pages=[i for i, p in enumerate(pages, start=1) if p in self.unread_pages],
             cells={k: c for k, c in self.cells.items() if c.page in pages},
+            fallback_pages={p: mode for p, mode in self.fallback_pages.items() if p in pages},
         )
 
     def llm_text(self) -> str:
@@ -367,7 +369,7 @@ _converter_lock = threading.Lock()
 
 # OCR costs ~35 s/page on CPU, so it only runs when a PDF needs it: a page
 # with (almost) no text layer, or with a large embedded picture (a rate
-# table pasted in as an image, as in the Acrotel contract).
+# table pasted in as an image).
 _OCR_MIN_CHARS = 100
 _OCR_IMAGE_COVER = 0.15
 
@@ -621,9 +623,12 @@ def _read_any(path: Path) -> Optional[SourceView]:
             # No silent downgrade. The review/export gate sees the warning.
             logger.warning("Azure layout failed (%s); using local reader", type(exc).__name__)
             try:
-                fallback = read_light(path) if ext in LIGHT_EXTS else None
-                if fallback is not None and ext == ".pdf":
+                if ext == ".pdf":
+                    from .page_fallback import recover_entire_pdf
+                    fallback = recover_entire_pdf(path)
                     fallback = _attach_native_pdf_cells(path, fallback)
+                else:
+                    fallback = read_light(path) if ext in LIGHT_EXTS else None
             except Exception:
                 fallback = None
             if fallback is not None:

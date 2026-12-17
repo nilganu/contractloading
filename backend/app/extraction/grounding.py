@@ -272,7 +272,7 @@ def source_evidence_issues(extraction: ContractExtraction, view: Optional[Source
         if view.unread_pages:
             issue(name, 'Source verification', f'unread page(s) {view.unread_pages}; prices on those pages require review')
         for warning in view.warnings:
-            if warning.startswith('Hidden sheet') or 'hidden row(s) not read' in warning or 'hidden column(s) not read' in warning or ('formula' in warning.lower() and 'no cached result' in warning.lower()) or 'azure layout failed' in warning.lower():
+            if warning.startswith('Hidden sheet') or 'hidden row(s) not read' in warning or 'hidden column(s) not read' in warning or ('formula' in warning.lower() and 'no cached result' in warning.lower()) or 'azure layout failed' in warning.lower() or 'local fallback recovered' in warning.lower():
                 issue(name, 'Source verification', warning)
         from .rate_tables import matrix_audit, _room_key
         verified, matrix_problems = matrix_audit(hotel, view)
@@ -300,6 +300,12 @@ def source_evidence_issues(extraction: ContractExtraction, view: Optional[Source
                 if why:
                     issue(name, where, why)
         for band in hotel.child_policy:
+            if not 0 <= band.age_from <= band.age_to <= 120:
+                issue(name, f"Child rule {band.label}", "invalid age boundaries")
+            if band.applies_to_rooms and set(band.applies_to_rooms) - {r.name for r in hotel.rooms}:
+                issue(name, f"Child rule {band.label}", "unknown room applicability")
+            if band.value_type in {"discount_percentage", "percentage_of_adult"} and band.value is not None and not 0 <= band.value <= 100:
+                issue(name, f"Child rule {band.label}", "percentage outside 0–100")
             if band.value is None:
                 continue
             cell, why = _literal_cell(band, 'value', band.value, view, band.value_type in {'discount_percentage', 'percentage_of_adult'})
@@ -307,6 +313,8 @@ def source_evidence_issues(extraction: ContractExtraction, view: Optional[Source
             # A cell amount alone is insufficient to prove all of these.
             issue(name, f'Child rule {band.label or f"{band.age_from}-{band.age_to}"}={band.value:g}', why or 'child age/position/room applicability requires review')
     for supp in extraction.supplements or []:
+        if supp.age_min is not None and supp.age_max is not None and not 0 <= supp.age_min <= supp.age_max <= 120:
+            issue(supp.hotel_name, supp.name, "invalid supplement age boundaries")
         for field in ('supplier_cost', 'customer_price'):
             value = getattr(supp, field)
             if value is not None:
@@ -317,6 +325,8 @@ def source_evidence_issues(extraction: ContractExtraction, view: Optional[Source
 
 def add_source_evidence_notes(extraction: ContractExtraction, view: Optional[SourceView]) -> int:
     issues = source_evidence_issues(extraction, view)
+    from .policy_inventory import add_policy_inventory
+    add_policy_inventory(extraction, view)
     for hotel in extraction.hotels:
         extraction.notes.append(ExtractionNote(category='Other', hotel_name=hotel.metadata.name,
                                                 note='Source reader: ' + (view.engine if view else 'raw-only')))

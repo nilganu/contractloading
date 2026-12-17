@@ -194,6 +194,35 @@ class SourceEvidenceTests(TestCase):
             result = _verify_and_retry_supplements(None, [], self.path, 'Hotel A', {}, original)
         self.assertTrue(any(n.category == 'Source ambiguity' and 'WRONG_VALUE' in n.note for n in result.notes))
 
+    def test_missing_child_and_policy_retry_is_scoped_and_keeps_review(self):
+        from app.extraction.orchestrator import _verify_and_retry_supplements
+        from app.extraction.verifier import VerifierReport, VerifierFinding
+        from app.extraction.canonical import ChildAgeBand, Supplement
+        original = self.extraction()
+        patch = self.extraction()
+        band = ChildAgeBand(age_from=3, age_to=11, value_type="amount", value=20)
+        patch.hotels[0].child_policy = [band, band]
+        patch.supplements = [Supplement(name="Wrong hotel charge", hotel_name="Hotel B",
+                                       kind="gala_dinner", charge_type="Per Person Per Night",
+                                       calculation_method="Standard", traveler_type="Adult", supplier_cost=75)]
+        patch.notes = [
+            ExtractionNote(category="Cancellation", note="Within 3 days: 50 percent", hotel_name="Hotel A"),
+            ExtractionNote(category="Special offer", note="Wrong hotel", hotel_name="Hotel B"),
+        ]
+        report = VerifierReport(hotel_name="Hotel A", findings=[
+            VerifierFinding(finding_kind="MISSING_CHILD_BAND", severity="error", field_path="child_policy", observation="missing age band"),
+            VerifierFinding(finding_kind="MISSING_SUPPLEMENT", severity="error", field_path="supplements", observation="missing gala", missing_supplement_name="Gala"),
+            VerifierFinding(finding_kind="OTHER", severity="error", field_path="notes", observation="missing cancellation"),
+        ])
+        with mock.patch("app.extraction.orchestrator.verify_hotel", return_value=report), mock.patch("app.extraction.orchestrator.parse_extraction_with_file", return_value=patch) as retry:
+            result = _verify_and_retry_supplements(None, [], self.path, "Hotel A", {}, original)
+        retry.assert_called_once()
+        self.assertEqual(len(result.hotels[0].child_policy), 1)
+        self.assertEqual(result.supplements, [])
+        self.assertTrue(any(n.category == "Cancellation" for n in result.notes))
+        self.assertFalse(any(n.hotel_name == "Hotel B" for n in result.notes))
+        self.assertTrue(any(n.category == "Source ambiguity" for n in result.notes))
+
     def test_partial_multi_hotel_failure_is_not_silently_dropped(self):
         from app.extraction.orchestrator import _orchestrate
         from app.extraction.outline import DocumentOutline, HotelOutlineEntry

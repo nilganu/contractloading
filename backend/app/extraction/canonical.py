@@ -378,6 +378,13 @@ class ExtractionNote(BaseModel):
     hotel_name: Optional[str] = None
 
 
+class PolicyClause(BaseModel):
+    """Local verbatim policy candidate; never a calculated charge."""
+    category: Literal["Cancellation", "Child pricing", "Special offer", "Supplement", "Payment and tax", "Booking restrictions"]
+    source_ref: str
+    quote: str
+
+
 class HotelExtraction(BaseModel):
     metadata: HotelMetadata
     rooms: List[RoomType]
@@ -406,6 +413,7 @@ class ContractExtraction(BaseModel):
             "still work. Use [] when the contract has no supplements."
         )
     )
+    policy_clauses: Optional[List[PolicyClause]] = Field(default=None, description="Locally discovered policy excerpts. Always null in AI output.")
     unassigned_hotels: Optional[List[HotelExtraction]] = Field(default=None, description="Locally retained model candidates not independently associated with a source rate matrix. Always null in AI output.")
     notes: List[ExtractionNote] = Field(
         description="Cancellation, payment, T&C and other notes. Use [] if none."
