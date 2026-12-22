@@ -143,11 +143,14 @@ def test_build_hotel_rows_picks_ppn_template() -> None:
     assert r["Currency"] == "EUR"
 
 
-def test_build_hotel_rows_per_room_picks_prn_ac() -> None:
-    template_id, _ = build_hotel_rows(
+def test_build_hotel_rows_per_room_picks_pax_count() -> None:
+    """moonstride rule: a per-room price is "Pax count" unless the contract
+    explicitly prices by adult/child counts."""
+    template_id, rows = build_hotel_rows(
         _contract([_minimal_hotel()], rate_type="Per Room Per Night")
     )
-    assert template_id == "moonstride_prn_ac"
+    assert template_id == "moonstride_prn_pax"
+    assert rows[0]["Rate Type"] == "Per Room Per Night (Pax count)"
 
 
 def test_build_hotel_rows_per_room_pax_count_picks_prn_pax() -> None:
@@ -588,13 +591,16 @@ def test_generate_hotel_code_handles_empty_name() -> None:
     assert _generate_hotel_code("   ") == "000000"
 
 
-def test_hotel_rows_get_generated_code_when_metadata_code_is_null() -> None:
+def test_hotel_code_blank_when_contract_gives_none() -> None:
+    """moonstride generates a code on import; a made-up one would fail its
+    validation against existing hotels."""
     h = _minimal_hotel(name="Mövenpick Resort Sharm El Sheikh")
     h.metadata.code = None
     _, rows = build_hotel_rows(_contract([h]))
-    assert rows
-    code = rows[0]["Hotel Code"]
-    assert isinstance(code, str) and len(code) == 6 and code.isalnum() and code == code.upper()
+    assert rows and rows[0]["Hotel Code"] is None
+    h.metadata.code = "[AI] MOV123"
+    _, rows = build_hotel_rows(_contract([h]))
+    assert rows[0]["Hotel Code"] is None
 
 
 def test_hotel_rows_keep_explicit_metadata_code() -> None:

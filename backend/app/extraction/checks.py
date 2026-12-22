@@ -419,3 +419,67 @@ def fill_combined_single(extraction: ContractExtraction, view: Optional[SourceVi
     if changed:
         logger.info("single price filled from a Single/Double label: %d", changed)
     return changed
+
+
+# --------------------------------------------------------------------------
+# Taxes and service charges: set up on moonstride's Rules screen
+# --------------------------------------------------------------------------
+
+_TAX_WORDS = re.compile(
+    r"\b(?:tax(?:es)?|vat|gst|service charge|levy|city fee|tourism fee|tourist fee)\b", re.I)
+
+
+def is_tax_or_service_charge(s: Supplement) -> bool:
+    """A tax or service charge, which moonstride sets up on the Rules
+    screen rather than as a supplement."""
+    if s.kind in ("tax", "city_fee"):
+        return True
+    return bool(_TAX_WORDS.search(s.name or ""))
+
+
+def tax_rule_notes(extraction: ContractExtraction) -> int:
+    """One review note per hotel listing its taxes and service charges,
+    which are left out of the supplement file. Returns notes added."""
+    by_hotel: Dict[str, List[str]] = {}
+    for s in extraction.supplements or []:
+        if is_tax_or_service_charge(s):
+            entry = f"{s.name} ({_cost(s)})"
+            if entry not in by_hotel.setdefault(s.hotel_name, []):
+                by_hotel[s.hotel_name].append(entry)
+    for hotel, items in by_hotel.items():
+        extraction.notes.append(ExtractionNote(
+            category="Other", hotel_name=hotel,
+            note=("Taxes and service charges to set up on the Rules screen (not in the "
+                  "supplement file): " + "; ".join(items) + "."),
+        ))
+    return len(by_hotel)
+
+
+# --------------------------------------------------------------------------
+# Supplier: one contracting company for the whole document
+# --------------------------------------------------------------------------
+
+def share_supplier(extraction: ContractExtraction) -> int:
+    """In a document covering several hotels, the supplier (the company
+    issuing the contract) is the same for all of them. When the model
+    named it for some hotels only, and they all agree, fill the rest.
+    Returns hotels filled."""
+    from collections import Counter
+    spellings = Counter(h.metadata.supplier.strip() for h in extraction.hotels
+                        if h.metadata.supplier and h.metadata.supplier.strip()
+                        and not h.metadata.supplier.startswith("[AI]"))
+    if len({_supplier_key(n) for n in spellings}) != 1:
+        return 0
+    # One spelling for all of them ("PAVILION MANAGEMENT LTD." and
+    # "Pavilion Management Ltd." would become two suppliers on import).
+    supplier = spellings.most_common(1)[0][0]
+    filled = 0
+    for h in extraction.hotels:
+        if (h.metadata.supplier or "").strip() != supplier:
+            h.metadata.supplier = supplier
+            filled += 1
+    return filled
+
+
+def _supplier_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()

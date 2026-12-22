@@ -19,6 +19,14 @@ GENERAL RULES
   information or approximate coordinates from memory. User-provided defaults
   are hints, not proof of a contract fact. Separate independently sourced
   hotel enrichment from contract extraction and review it before importing.
+- **Supplier** (`metadata.supplier`) is the company that issues the
+  contract or rate sheet and sells the rooms: the name on the letterhead,
+  in the agreement ("between X and ..."), or in the signature block — for
+  example a management company running a villa collection, or the hotel's
+  own operating company. Write it exactly as the contract does. It is
+  NEVER the travel partner / buyer the contract is addressed to. In a
+  document covering several hotels from one supplier, give every hotel
+  the same supplier. Null only if the contract names no such company.
 - **Room types include** any bookable accommodation unit, not only
   "rooms": Villa, Pavilion, Bungalow, Suite, Studio, Chalet, Tent, Cabana,
   Residence, Lodge, etc. Capture every distinct unit the contract prices.

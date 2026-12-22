@@ -91,8 +91,9 @@ def test_additional_ranges_become_seasons_with_rates_and_supplements() -> None:
     assert {(r.season_label, r.dbl) for r in h.rates} == {("Season 1", 2100), ("Season 1 [2]", 2100)}
     assert {s.season_label for s in x.supplements} == {"Season 1", "Season 1 [2]"}
     rows = map_extraction(x).hotel_rows
-    assert sorted((r["Start Date"], r["End Date"]) for r in rows) == [
-        ("2025-11-01", "2025-12-25"), ("2026-11-01", "2026-12-25"),
+    # moonstride import format: DD-MM-YYYY
+    assert sorted((r["Start Date"][-4:], r["Start Date"], r["End Date"]) for r in rows) == [
+        ("2025", "01-11-2025", "25-12-2025"), ("2026", "01-11-2026", "25-12-2026"),
     ]
 
 
@@ -234,7 +235,7 @@ def test_hotel_without_meal_plan_still_gets_rate_rows() -> None:
     assert [(m.code, m.canonical) for m in x.hotels[0].meal_plans] == [("RO", "Room only")]
     rows = map_extraction(x).hotel_rows
     assert len(rows) == 1
-    assert rows[0]["Meal Plan"] == "Room only" and rows[0]["Adult 2 (DBL)"] == 3950
+    assert rows[0]["Meal Plan"] == "Room only" and rows[0]["2 Pax"] == 3950
     assert any("names no meal plan" in n.note for n in x.notes)
 
 

@@ -22,10 +22,13 @@ All of these are unit-testable in isolation.
 """
 from __future__ import annotations
 
+import re
+
 import hashlib
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from .checks import is_tax_or_service_charge
 from .canonical import (
     ContractExtraction,
     HotelExtraction,
@@ -42,7 +45,9 @@ _RATE_TYPE_TO_TEMPLATE: Dict[RateTypeCanonical, str] = {
     "Per Person Per Night": "moonstride_ppn",
     "Per Person Per Day": "moonstride_ppn",
     "Per Person Per Stay": "moonstride_ppn",
-    "Per Room Per Night": "moonstride_prn_ac",
+    # moonstride rule (Dec 2026): a per-room price is "Pax count" unless
+    # the contract explicitly prices by number of adults AND children.
+    "Per Room Per Night": "moonstride_prn_pax",
     "Per Room Per Night (Pax Count)": "moonstride_prn_pax",
     "Per Room Per Stay": "moonstride_prn_ac",
 }
@@ -292,6 +297,23 @@ def _generate_hotel_code(name: Optional[str]) -> str:
     return "".join(reversed(out))
 
 
+def _contract_hotel_code(code: Optional[str]) -> Optional[str]:
+    """The contract's own hotel code, or None. moonstride generates a code
+    on import when it's blank and validates a given one against existing
+    hotels, so a made-up code would fail; never generate one."""
+    if not code:
+        return None
+    cleaned, is_ai = _split_ai(code)
+    return None if is_ai or not cleaned.strip() else cleaned.strip()
+
+
+def _bedroom_count(room) -> Optional[int]:
+    if getattr(room, "bedrooms", None):
+        return int(room.bedrooms)
+    m = re.search(r"(\d+)\s*-?\s*(?:bed(?:room)?s?|br)\b", room.name or "", re.I)
+    return int(m.group(1)) if m else None
+
+
 def _hotel_base(hotel: HotelExtraction, template_rate_type: str) -> Dict[str, Any]:
     """Hotel-level columns that repeat on every rate row for this hotel.
 
@@ -301,7 +323,7 @@ def _hotel_base(hotel: HotelExtraction, template_rate_type: str) -> Dict[str, An
     side-channel so the writer can render those cells in a distinct
     font colour."""
     m = hotel.metadata
-    code = m.code or _generate_hotel_code(m.name)
+    code = _contract_hotel_code(m.code)
     ai_fields: set = set()
 
     def take(header: str, raw: Any) -> Any:
@@ -345,7 +367,9 @@ def _hotel_base(hotel: HotelExtraction, template_rate_type: str) -> Dict[str, An
         "Rate Type": template_rate_type,
         "Status": "Open",
         "Days": "1234567",
-        "Rate Plan": "Contract",
+        # Blank: moonstride uses the hotel's DEFAULT rate plan. The
+        # contract never names a different one in the cases seen so far.
+        "Rate Plan": None,
         "Add Charge Type": "Fixed",
         "Charge": "Mark Up",
     }
@@ -398,12 +422,19 @@ def build_hotel_rows(
                     row["Bed Type"] = room.bed_type
                     row["Max Rollaways"] = room.max_rollaways
                     row["Max Cribs (Cots)"] = room.max_cribs
-                    row["Min Adult"] = room.min_adult
-                    row["Max Adult"] = room.max_adult
-                    row["Max Pax"] = room.max_pax
+                    # Min Adult defaults to 1 unless the contract says
+                    # otherwise. A villa or apartment priced by bedrooms
+                    # sleeps two per bedroom unless the contract gives
+                    # its own maximum.
+                    bedrooms = _bedroom_count(room)
+                    row["Min Adult"] = room.min_adult if room.min_adult is not None else 1
+                    row["Max Adult"] = room.max_adult if room.max_adult is not None else (
+                        2 * bedrooms if bedrooms else None)
+                    row["Max Pax"] = room.max_pax if room.max_pax is not None else (
+                        2 * bedrooms if bedrooms else None)
                     row["Season"] = season.label
-                    row["Start Date"] = season.start_date
-                    row["End Date"] = season.end_date
+                    row["Start Date"] = _format_dd_mm_yyyy(season.start_date)
+                    row["End Date"] = _format_dd_mm_yyyy(season.end_date)
                     row["Min Stay"] = season.min_stay
                     row["Release Period"] = season.release_period
                     row["Meal Plan"] = (
@@ -513,7 +544,7 @@ def _hotel_lookup(
         m = hotel.metadata
         supplier, supplier_is_ai = _split_ai(m.supplier)
         out[m.name] = (
-            m.code or _generate_hotel_code(m.name),
+            _contract_hotel_code(m.code),
             supplier,
             m.currency,
             supplier_is_ai,
@@ -562,6 +593,11 @@ def build_supplement_rows(
         # dinners, meal upgrades, single supplement, taxes …) and
         # child policy rows.
         if s.kind == "room_view":
+            continue
+        # moonstride rule (Dec 2026): taxes and service charges are set up
+        # on the Rules screen, not imported as supplements. The review
+        # notes list them (checks.tax_rule_notes).
+        if is_tax_or_service_charge(s):
             continue
         # Heuristic safety net: catch view supplements emitted with the
         # generic kind="other" by recognising the name pattern.

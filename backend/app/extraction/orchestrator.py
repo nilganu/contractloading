@@ -48,7 +48,9 @@ from .cleanup import (
     flag_overlapping_seasons,
     tidy_extraction,
 )
-from .checks import drop_unpriced_hotels, fill_shared_taxes, rule_notes
+from .checks import (
+    drop_unpriced_hotels, fill_shared_taxes, rule_notes, share_supplier, tax_rule_notes,
+)
 from .grounding import add_grounding_notes, add_source_evidence_notes, rate_evidence_problem
 from .reader import SourceView, read_source
 from .rate_tables import reconcile_rate_tables, review_draft, consolidate_shared_source
@@ -133,6 +135,8 @@ def _finalize(extraction: ContractExtraction) -> ContractExtraction:
     _clean_supplements(extraction)
     drop_unpriced_hotels(extraction)
     fill_shared_taxes(extraction)
+    share_supplier(extraction)
+    tax_rule_notes(extraction)
     flag_overlapping_seasons(extraction)
     rule_notes(extraction)
     for hotel in extraction.hotels:

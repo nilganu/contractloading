@@ -590,7 +590,7 @@ def write_raw_rows(
                 continue
             cell = ws.cell(row=r_idx, column=col, value=value)
             if key_str in date_headers and isinstance(value, str) and value:
-                cell.number_format = "yyyy-mm-dd"
+                cell.number_format = "@"  # DD-MM-YYYY text, as moonstride expects
             if key_str in ai_fields and value not in (None, ""):
                 ai_cells_to_recolour.append((r_idx, col))
 

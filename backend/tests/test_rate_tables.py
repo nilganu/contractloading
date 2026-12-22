@@ -94,7 +94,7 @@ def test_bedrooms_not_pax_and_merged_unavailable():
     draft=review_draft("random.pdf",v)
     # Whole-villa prices go in the double column; NA rows stay out.
     mapped=map_extraction(draft)
-    prices=sorted(r["Adult 2 (DBL)"] for r in mapped.hotel_rows if r.get("Adult 2 (DBL)") is not None)
+    prices=sorted(r["2 Pax"] for r in mapped.hotel_rows if r.get("2 Pax") is not None)
     assert prices==[3000,3000,4000,4500]
     assert draft.hotels[0].rates[0].dbl is None  # the canonical result is unchanged
 
