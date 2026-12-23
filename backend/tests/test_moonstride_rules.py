@@ -83,3 +83,50 @@ def test_supplier_spelled_one_way_for_all_hotels():
             _villa("C", supplier="Pavilion Management Ltd."), _villa("D")])
     assert share_supplier(x) == 2
     assert {h.metadata.supplier for h in x.hotels} == {"PAVILION MANAGEMENT LTD."}
+
+
+
+def _pax(row):
+    return {k: v for k, v in row.items() if k.endswith(" Pax") and k[0].isdigit() and v is not None} | (
+        {"Extra Adult": row["Extra Adult"]} if row.get("Extra Adult") is not None else {})
+
+
+def test_villa_price_goes_in_its_max_pax_column():
+    # moonstride uses the highest guest column for every smaller group, so
+    # a 4-bedroom villa (8 guests) has its price in 8 Pax and nowhere else.
+    _, rows = build_hotel_rows(_x([_villa("Wind Chime")]))
+    assert _pax(rows[0]) == {"8 Pax": 3950.0}
+
+
+def test_small_unit_price_goes_in_its_max_pax_column():
+    _, rows = build_hotel_rows(_x([_villa("Cottage", rooms=("2 Bedroom Apartment",))]))
+    assert _pax(rows[0]) == {"4 Pax": 3950.0}
+
+
+def test_contract_max_pax_decides_the_column():
+    _, rows = build_hotel_rows(_x([_villa("Solara", rooms=("5 Bedroom Villa",), max_pax=12)]))
+    assert _pax(rows[0]) == {"12 Pax": 3950.0}
+
+
+def test_hotel_room_prices_stay_per_guest_count():
+    h = _villa("Hotel", rooms=("Deluxe Room",))
+    h.rates[0].sgl, h.rates[0].tpl = 3000.0, 4500.0
+    _, rows = build_hotel_rows(_x([h]))
+    assert _pax(rows[0]) == {"1 Pax": 3000.0, "2 Pax": 3950.0, "3 Pax": 4500.0}
+
+
+def test_hotel_file_gets_guest_columns_up_to_largest_villa(tmp_path):
+    import openpyxl
+    from app.services.moonstride_templates import write_raw_rows
+    x = _x([_villa("Wind Chime"), _villa("Solara", rooms=("6 Bedroom Villa",))])
+    template_id, rows = build_hotel_rows(x)
+    out = write_raw_rows(rows, template_id, tmp_path / "h.xlsx")
+    ws = openpyxl.load_workbook(out).active
+    hd = [c.value for c in ws[1]]
+    pax = [h for h in hd if isinstance(h, str) and h.endswith(" Pax") and h[0].isdigit()]
+    assert pax == [f"{n} Pax" for n in range(1, 13)]
+    assert hd.index("12 Pax") + 1 == hd.index("Extra Adult")
+    by_name = {ws.cell(r, hd.index("Hotel Name") + 1).value: r for r in range(2, ws.max_row + 1)}
+    assert ws.cell(by_name["Wind Chime"], hd.index("8 Pax") + 1).value == 3950
+    assert ws.cell(by_name["Solara"], hd.index("12 Pax") + 1).value == 3950
+    assert ws.cell(by_name["Solara"], hd.index("2 Pax") + 1).value is None

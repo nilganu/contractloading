@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from datetime import date, datetime
+from copy import copy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -540,6 +541,33 @@ def _append_notes_sheet(wb, result: Dict[str, Any]) -> None:
     ws.freeze_panes = "A2"
 
 
+_PAX_HEADER = re.compile(r"^(\d+) Pax$")
+
+
+def _add_pax_columns(ws, header_to_col: Dict[str, int], rows: List[Dict[str, Any]]) -> bool:
+    """Insert "6 Pax", "7 Pax" ... after the template's highest Pax column,
+    up to the highest one any row fills. Returns True if columns were added."""
+    have = {int(m.group(1)): c for h, c in header_to_col.items() if (m := _PAX_HEADER.match(h))}
+    if not have:
+        return False
+    wanted = max((int(m.group(1)) for row in rows if isinstance(row, dict)
+                  for k, v in row.items() if v not in (None, "")
+                  and (m := _PAX_HEADER.match(str(k).strip()))), default=0)
+    last = max(have)
+    if wanted <= last:
+        return False
+    col = have[last]
+    style_cell = ws.cell(row=1, column=col)
+    for n in range(last + 1, wanted + 1):
+        col += 1
+        ws.insert_cols(col)
+        cell = ws.cell(row=1, column=col, value=f"{n} Pax")
+        if style_cell.has_style:
+            cell._style = copy(style_cell._style)
+        ws.column_dimensions[cell.column_letter].width = ws.column_dimensions[style_cell.column_letter].width
+    return True
+
+
 def write_raw_rows(
     rows: List[Dict[str, Any]],
     template_id: str,
@@ -572,6 +600,12 @@ def write_raw_rows(
     # Wipe the sample rows the template ships with.
     if ws.max_row > 1:
         ws.delete_rows(2, ws.max_row - 1)
+
+    # Guest columns past the template's last one (5 Pax): a villa's price
+    # sits in the column for its maximum guests, e.g. 8 Pax or 12 Pax.
+    if _add_pax_columns(ws, header_to_col, rows):
+        header_to_col = {h.strip(): i for i, h in enumerate(_read_header_row(ws), start=1)
+                         if isinstance(h, str) and h.strip()}
 
     date_headers = {"Start Date", "End Date"}
     # Track (row, col) of cells the mapper flagged as AI-derived so we

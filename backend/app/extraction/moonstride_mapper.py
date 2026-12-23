@@ -167,6 +167,33 @@ def _rate_columns_pax(rate: Optional[Rate]) -> Dict[str, Any]:
     }
 
 
+_PAX_COLUMNS = ("1 Pax", "2 Pax", "3 Pax", "4 Pax", "5 Pax")
+
+
+def _is_whole_unit_price(rate: Optional[Rate], bedrooms: Optional[int]) -> bool:
+    """One price for the whole villa or apartment, whatever the number of
+    guests: the contract gave a unit price, or a unit counted in bedrooms
+    has only the one (double-column) price."""
+    if rate is None or rate.dbl is None:
+        return False
+    if rate.unit_rate is not None:
+        return True
+    return bool(bedrooms) and rate.sgl is None and rate.tpl is None and rate.qdp is None
+
+
+def _whole_unit_pax_columns(rate: Rate, max_pax: Optional[int]) -> Dict[str, Any]:
+    """moonstride uses the price in the highest guest column for every
+    smaller group (a price in 10 Pax serves searches for 1 to 10 guests).
+    So a whole-unit price goes only in the column for the unit's maximum
+    guests, e.g. 8 Pax for a 4-bedroom villa; the writer adds the columns
+    past 5 Pax that the template does not have."""
+    if not max_pax:
+        return {}
+    cols: Dict[str, Any] = {c: None for c in _PAX_COLUMNS}
+    cols[f"{max_pax} Pax"] = rate.dbl
+    return cols
+
+
 def _child_band_columns(
     hotel: HotelExtraction, adult_rate: Optional[float]
 ) -> Dict[str, Any]:
@@ -443,6 +470,8 @@ def build_hotel_rows(
                     # Rate columns
                     if use_pax:
                         row.update(_rate_columns_pax(rate))
+                        if _is_whole_unit_price(rate, bedrooms):
+                            row.update(_whole_unit_pax_columns(rate, row["Max Pax"]))
                     else:
                         row.update(_rate_columns_adult_child(rate))
                     # Per-row computation: Extra Adult % uses this row's
